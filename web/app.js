@@ -1,126 +1,16 @@
 (() => {
   "use strict";
 
-  const STORAGE_SETTINGS_KEY = "gta6_matepad_settings_v1";
-  const STORAGE_LAYOUT_KEY = "gta6_matepad_layout_v1";
+  const STORAGE_SETTINGS_KEY = "gta6_vicetouch_lite_settings_v1";
 
   const DEFAULT_SETTINGS = {
     videoEnabled: true,
+    autoSprint: true,
     ijklCamera: false,
     sensitivity: 1.6,
     invertY: false,
     opacity: 78,
     scale: 100,
-    videoWidth: 1280,
-    videoFps: 30,
-    videoQuality: 65,
-    serverHost: "",
-  };
-
-  // Three switchable layouts matching GTA6-LarpCity-Classic.json (45 actions total with Menu drawer)
-  // Coordinates are percentage (x%, y%) of viewport so MatePad landscape & split-screen adapt cleanly.
-  const DEFAULT_LAYOUTS = {
-    onFoot: [
-      // Bottom-left: WASD stick
-      {
-        id: "onFoot_move",
-        kind: "stick",
-        label: "WASD 移动",
-        keys: { up: "KeyW", left: "KeyA", down: "KeyS", right: "KeyD" },
-        x: 15,
-        y: 72,
-      },
-      // Top-left: Sprint, Walk, Weapon Wheel, Wheel Panel Chord, Left Fire (3-finger claw)
-      { id: "onFoot_sprint", kind: "btn", label: "冲刺", sub: "Shift", token: "ShiftLeft", toggleLock: true, cls: "pill accent", x: 10, y: 26 },
-      { id: "onFoot_walk", kind: "btn", label: "慢走", sub: "G", token: "KeyG", toggleLock: true, cls: "pill", x: 10, y: 40 },
-      { id: "onFoot_wheel", kind: "drag", label: "武器轮盘", sub: "Tab+滑", token: "Tab", cls: "pill warn", x: 22, y: 26 },
-      { id: "onFoot_panel", kind: "chord", label: "换分页", sub: "Tab+Q", chord: ["Tab", "KeyQ"], cls: "pill", x: 22, y: 40 },
-      { id: "onFoot_fire_left", kind: "btn", label: "左射击", sub: "LMB", token: "mouseLeft", cls: "primary", x: 32, y: 27 },
-
-      // Top-right: Cover, Melee, Focus, Look Behind, Cycle Up/Down
-      { id: "onFoot_cover", kind: "btn", label: "掩体", sub: "Q", token: "KeyQ", cls: "pill", x: 74, y: 22 },
-      { id: "onFoot_melee", kind: "btn", label: "近战", sub: "B", token: "KeyB", cls: "pill", x: 84, y: 22 },
-      { id: "onFoot_behind", kind: "btn", label: "向后看", sub: "C", token: "KeyC", cls: "pill", x: 93, y: 22 },
-      { id: "onFoot_focus", kind: "btn", label: "特殊技", sub: "Caps", token: "CapsLock", cls: "pill warn", x: 74, y: 36 },
-      { id: "onFoot_wheelUp", kind: "scroll", label: "上切物", sub: "滚轮▲", delta: 1, cls: "pill", x: 84, y: 36 },
-      { id: "onFoot_wheelDown", kind: "scroll", label: "下切物", sub: "滚轮▼", delta: -1, cls: "pill", x: 93, y: 36 },
-
-      // Bottom-right: Fire (hold+aim), Aim (hold+aim), Jump, Crouch/Reload, Interact
-      { id: "onFoot_fire", kind: "btn", label: "射击", sub: "左键", token: "mouseLeft", dragLook: true, cls: "large primary", x: 84, y: 66 },
-      { id: "onFoot_aim", kind: "btn", label: "瞄准", sub: "右键", token: "mouseRight", dragLook: true, cls: "accent", x: 73, y: 58 },
-      { id: "onFoot_jump", kind: "btn", label: "跳跃", sub: "Space", token: "Space", cls: "", x: 93, y: 55 },
-      { id: "onFoot_crouch", kind: "btn", label: "蹲/换弹", sub: "Ctrl", token: "ControlLeft", cls: "", x: 73, y: 80 },
-      { id: "onFoot_interact", kind: "btn", label: "互动/上车", sub: "F", token: "KeyF", cls: "accent", x: 92, y: 78 },
-    ],
-
-    vehicle: [
-      // Bottom-left: AD Steering horizontal stick + bike lean
-      {
-        id: "veh_steer",
-        kind: "stick",
-        label: "A / D 转向",
-        keys: { left: "KeyA", right: "KeyD" },
-        horizOnly: true,
-        x: 17,
-        y: 74,
-      },
-      { id: "veh_leanF", kind: "btn", label: "前倾", sub: "Shift", token: "ShiftLeft", cls: "pill", x: 11, y: 47 },
-      { id: "veh_leanB", kind: "btn", label: "后倾", sub: "Ctrl", token: "ControlLeft", cls: "pill", x: 23, y: 47 },
-
-      // Top-left: Horn, Radio, Lights
-      { id: "veh_horn", kind: "btn", label: "鸣笛", sub: "G", token: "KeyG", cls: "pill", x: 10, y: 24 },
-      { id: "veh_radio", kind: "btn", label: "电台", sub: "Q", token: "KeyQ", cls: "pill", x: 21, y: 24 },
-      { id: "veh_lights", kind: "btn", label: "车灯", sub: "H", token: "KeyH", cls: "pill warn", x: 32, y: 24 },
-
-      // Top-right: Exit, Look Behind, Drive-by Aim & Fire
-      { id: "veh_exit", kind: "btn", label: "上下车", sub: "F", token: "KeyF", cls: "pill accent", x: 91, y: 24 },
-      { id: "veh_behind", kind: "btn", label: "向后看", sub: "C", token: "KeyC", cls: "pill", x: 80, y: 24 },
-      { id: "veh_aim", kind: "btn", label: "车内瞄准", sub: "右键", token: "mouseRight", dragLook: true, cls: "pill", x: 80, y: 39 },
-      { id: "veh_fire", kind: "btn", label: "车内射击", sub: "左键", token: "mouseLeft", dragLook: true, cls: "pill primary", x: 91, y: 39 },
-
-      // Bottom-right: Independent Throttle, Brake/Reverse, Handbrake pedals
-      { id: "veh_throttle", kind: "btn", label: "油门", sub: "W", token: "KeyW", cls: "pedal accent", x: 91, y: 74 },
-      { id: "veh_brake", kind: "btn", label: "刹车/倒车", sub: "S", token: "KeyS", cls: "pedal primary", x: 78, y: 77 },
-      { id: "veh_handbrake", kind: "btn", label: "手刹", sub: "Space", token: "Space", cls: "warn", x: 66, y: 79 },
-    ],
-
-    flight: [
-      // Bottom-left: WASD throttle & yaw stick
-      {
-        id: "flt_left",
-        kind: "stick",
-        label: "WASD 升降/偏航",
-        keys: { up: "KeyW", left: "KeyA", down: "KeyS", right: "KeyD" },
-        x: 16,
-        y: 72,
-      },
-      // Bottom-right: IJKL pitch & roll stick
-      {
-        id: "flt_right",
-        kind: "stick",
-        label: "IJKL 俯仰/滚转",
-        keys: { up: "KeyI", left: "KeyJ", down: "KeyK", right: "KeyL" },
-        x: 84,
-        y: 72,
-      },
-      // Top-left: Landing Gear + Puzzle Left Stick Drag
-      { id: "flt_gear", kind: "btn", label: "起落架", sub: "G", token: "KeyG", cls: "pill warn", x: 12, y: 26 },
-      { id: "flt_leftDrag", kind: "drag", label: "解谜左摇杆", sub: "侧键4+滑", token: "mouseBack", cls: "pill", x: 25, y: 26 },
-      // Top-right: Flight Action (RB/Space), Exit, Puzzle Right Stick Drag
-      { id: "flt_action", kind: "btn", label: "飞行动作", sub: "Space", token: "Space", cls: "pill accent", x: 89, y: 26 },
-      { id: "flt_rightDrag", kind: "drag", label: "解谜右摇杆", sub: "R+滑", token: "KeyR", cls: "pill", x: 75, y: 26 },
-      { id: "flt_exit", kind: "btn", label: "上下载具", sub: "F", token: "KeyF", cls: "pill", x: 89, y: 41 },
-    ],
-  };
-
-  // Optional IJKL camera fallback stick injected into onFoot/vehicle when enabled
-  const IJKL_FALLBACK_CONTROL = {
-    id: "cam_ijkl_fallback",
-    kind: "stick",
-    label: "IJKL 备用视角",
-    keys: { up: "KeyI", left: "KeyJ", down: "KeyK", right: "KeyL" },
-    x: 59,
-    y: 73,
   };
 
   const MOUSE_TOKENS = new Set([
@@ -131,34 +21,232 @@
     "mouseForward",
   ]);
 
-  // -------------------------------------------------------------------------
-  // Persistent State
-  // -------------------------------------------------------------------------
-  let settings = loadJson(STORAGE_SETTINGS_KEY, DEFAULT_SETTINGS);
-  let customPositions = loadJson(STORAGE_LAYOUT_KEY, {});
-  let currentMode = "onFoot";
-  let editMode = false;
+  // Single-source keymap loaded from /api/keymap (GTA6-LarpCity-Classic.json)
+  let keymapIndex = new Map();
 
-  // Ref-counted held inputs so multiple buttons/sticks sharing a key never conflict
+  function indexKeymap(data) {
+    keymapIndex = new Map();
+    for (const mode of data.modes || []) {
+      for (const act of mode.actions || []) {
+        keymapIndex.set(`${mode.id}:${act.action}`, act);
+      }
+    }
+  }
+
+  function resolveToken(actionRef, groupIdx, fallback) {
+    const act = keymapIndex.get(actionRef);
+    if (act && Array.isArray(act.inputs) && act.inputs[groupIdx] && act.inputs[groupIdx][0]) {
+      return act.inputs[groupIdx][0];
+    }
+    return fallback;
+  }
+
+  function resolveChord(actionRef, fallback) {
+    const act = keymapIndex.get(actionRef);
+    if (act && Array.isArray(act.alternatives) && act.alternatives[0]) {
+      return act.alternatives[0];
+    }
+    if (act && Array.isArray(act.inputs) && act.inputs[0]) {
+      return act.inputs[0];
+    }
+    return fallback;
+  }
+
+  // Layouts reference GTA6-LarpCity-Classic.json actions directly (Single Source of Truth)
+  function buildModeControls(mode) {
+    if (mode === "onFoot") {
+      const list = [
+        {
+          id: "onFoot_move",
+          kind: "stick",
+          label: "移动 / 外推冲刺",
+          autoSprintToken: resolveToken("onFoot:sprint", 0, "ShiftLeft"),
+          keys: {
+            up: resolveToken("onFoot:move", 0, "KeyW"),
+            left: resolveToken("onFoot:move", 1, "KeyA"),
+            down: resolveToken("onFoot:move", 2, "KeyS"),
+            right: resolveToken("onFoot:move", 3, "KeyD"),
+          },
+          x: 14,
+          y: 72,
+        },
+        { id: "onFoot_wheel", kind: "drag", label: "武器轮盘", sub: "Tab+滑", token: resolveToken("onFoot:wheel", 0, "Tab"), cls: "pill warn", x: 10, y: 20 },
+        { id: "onFoot_panel", kind: "chord", label: "换分页", sub: "Tab+Q", chord: resolveChord("onFoot:panel", ["Tab", "KeyQ"]), cls: "pill", x: 22, y: 20 },
+        { id: "onFoot_walk", kind: "btn", label: "慢走", sub: "G", token: resolveToken("onFoot:walk", 0, "KeyG"), toggleLock: true, cls: "pill", x: 10, y: 34 },
+
+        { id: "onFoot_cover", kind: "btn", label: "掩体", sub: "Q", token: resolveToken("onFoot:cover", 0, "KeyQ"), cls: "pill", x: 74, y: 18 },
+        { id: "onFoot_melee", kind: "btn", label: "近战", sub: "B", token: resolveToken("onFoot:melee", 0, "KeyB"), cls: "pill", x: 85, y: 18 },
+        { id: "onFoot_behind", kind: "btn", label: "向后看", sub: "C", token: resolveToken("common:behind", 0, "KeyC"), cls: "pill", x: 95, y: 18 },
+        { id: "onFoot_focus", kind: "btn", label: "特殊技", sub: "Caps", token: resolveToken("onFoot:focus", 0, "CapsLock"), cls: "pill warn", x: 74, y: 32 },
+        { id: "onFoot_wheelUp", kind: "scroll", label: "切物▲", sub: "滚轮上", delta: 1, cls: "pill", x: 85, y: 32 },
+        { id: "onFoot_wheelDown", kind: "scroll", label: "切物▼", sub: "滚轮下", delta: -1, cls: "pill", x: 95, y: 32 },
+
+        // Two-finger optimized right cluster: Fire & Aim both allow simultaneous drag-to-aim
+        { id: "onFoot_fire", kind: "btn", label: "射击", sub: "按住+滑", token: resolveToken("onFoot:fire", 0, "mouseLeft"), dragLook: true, cls: "large primary", x: 85, y: 66 },
+        { id: "onFoot_aim", kind: "btn", label: "瞄准", sub: "按住+滑", token: resolveToken("onFoot:aim", 0, "mouseRight"), dragLook: true, cls: "accent", x: 72, y: 58 },
+        { id: "onFoot_jump", kind: "btn", label: "跳跃", sub: "Space", token: resolveToken("onFoot:jump", 0, "Space"), cls: "", x: 95, y: 54 },
+        { id: "onFoot_crouch", kind: "btn", label: "蹲/换弹", sub: "Ctrl", token: resolveToken("onFoot:crouch", 0, "ControlLeft"), cls: "", x: 72, y: 82 },
+        { id: "onFoot_interact", kind: "btn", label: "互动/上车", sub: "F", token: resolveToken("onFoot:interact", 0, "KeyF"), cls: "accent", x: 93, y: 80 },
+      ];
+      if (settings.ijklCamera) list.push(buildIjklFallback());
+      return list;
+    }
+
+    if (mode === "vehicle") {
+      const list = [
+        {
+          id: "veh_steer",
+          kind: "stick",
+          label: "A / D 转向",
+          horizOnly: true,
+          keys: {
+            left: resolveToken("vehicle:steer", 0, "KeyA"),
+            right: resolveToken("vehicle:steer", 1, "KeyD"),
+          },
+          x: 16,
+          y: 74,
+        },
+        { id: "veh_leanF", kind: "btn", label: "前倾", sub: "Shift", token: resolveToken("vehicle:lean", 0, "ShiftLeft"), cls: "pill", x: 10, y: 45 },
+        { id: "veh_leanB", kind: "btn", label: "后倾", sub: "Ctrl", token: resolveToken("vehicle:lean", 1, "ControlLeft"), cls: "pill", x: 22, y: 45 },
+        { id: "veh_horn", kind: "btn", label: "鸣笛", sub: "G", token: resolveToken("vehicle:horn", 0, "KeyG"), cls: "pill", x: 10, y: 18 },
+        { id: "veh_radio", kind: "btn", label: "电台", sub: "Q", token: resolveToken("vehicle:radio", 0, "KeyQ"), cls: "pill", x: 22, y: 18 },
+        { id: "veh_lights", kind: "btn", label: "车灯", sub: "H", token: resolveToken("vehicle:lights", 0, "KeyH"), cls: "pill warn", x: 34, y: 18 },
+
+        { id: "veh_exit", kind: "btn", label: "上下车", sub: "F", token: resolveToken("vehicle:exit", 0, "KeyF"), cls: "pill accent", x: 93, y: 18 },
+        { id: "veh_behind", kind: "btn", label: "向后看", sub: "C", token: resolveToken("vehicle:behind", 0, "KeyC"), cls: "pill", x: 81, y: 18 },
+        { id: "veh_fire", kind: "btn", label: "车内射击", sub: "按住+滑", token: resolveToken("onFoot:fire", 0, "mouseLeft"), dragLook: true, cls: "pill primary", x: 93, y: 33 },
+        { id: "veh_aim", kind: "btn", label: "车内瞄准", sub: "按住+滑", token: resolveToken("onFoot:aim", 0, "mouseRight"), dragLook: true, cls: "pill", x: 81, y: 33 },
+
+        // Two-finger driving highlight: Throttle supports drag-to-look + swipe-up cruise lock!
+        {
+          id: "veh_throttle",
+          kind: "btn",
+          label: "油门",
+          sub: "滑视角/上滑锁",
+          token: resolveToken("vehicle:drive", 0, "KeyW"),
+          dragLook: true,
+          swipeUpLock: true,
+          cls: "pedal accent",
+          x: 92,
+          y: 74,
+        },
+        {
+          id: "veh_brake",
+          kind: "btn",
+          label: "刹车/倒车",
+          sub: "S",
+          token: resolveToken("vehicle:drive", 1, "KeyS"),
+          unlocksToken: resolveToken("vehicle:drive", 0, "KeyW"),
+          cls: "pedal primary",
+          x: 78,
+          y: 76,
+        },
+        {
+          id: "veh_handbrake",
+          kind: "btn",
+          label: "手刹",
+          sub: "Space",
+          token: resolveToken("vehicle:handbrake", 0, "Space"),
+          cls: "warn",
+          x: 64,
+          y: 80,
+        },
+      ];
+      if (settings.ijklCamera) list.push(buildIjklFallback());
+      return list;
+    }
+
+    // flight & puzzle
+    return [
+      {
+        id: "flt_left",
+        kind: "stick",
+        label: "WASD 升降/偏航",
+        keys: {
+          up: resolveToken("flight:throttle", 0, "KeyW"),
+          down: resolveToken("flight:throttle", 1, "KeyS"),
+          left: resolveToken("flight:yaw", 0, "KeyA"),
+          right: resolveToken("flight:yaw", 1, "KeyD"),
+        },
+        x: 15,
+        y: 72,
+      },
+      {
+        id: "flt_right",
+        kind: "stick",
+        label: "IJKL 俯仰/滚转",
+        keys: {
+          up: resolveToken("flight:pitch", 0, "KeyI"),
+          down: resolveToken("flight:pitch", 1, "KeyK"),
+          left: resolveToken("flight:roll", 0, "KeyJ"),
+          right: resolveToken("flight:roll", 1, "KeyL"),
+        },
+        x: 85,
+        y: 72,
+      },
+      { id: "flt_gear", kind: "btn", label: "起落架", sub: "G", token: resolveToken("flight:gear", 0, "KeyG"), cls: "pill warn", x: 11, y: 20 },
+      { id: "flt_leftDrag", kind: "drag", label: "解谜左摇杆", sub: "侧键4+滑", token: resolveToken("flight:leftDrag", 0, "mouseBack"), cls: "pill", x: 25, y: 20 },
+      { id: "flt_action", kind: "btn", label: "飞行动作", sub: "Space", token: resolveToken("flight:flightAction", 0, "Space"), cls: "pill accent", x: 91, y: 20 },
+      { id: "flt_rightDrag", kind: "drag", label: "解谜右摇杆", sub: "R+滑", token: resolveToken("flight:rightDrag", 0, "KeyR"), cls: "pill", x: 76, y: 20 },
+      { id: "flt_exit", kind: "btn", label: "上下载具", sub: "F", token: resolveToken("vehicle:exit", 0, "KeyF"), cls: "pill", x: 91, y: 36 },
+    ];
+  }
+
+  function buildIjklFallback() {
+    return {
+      id: "cam_ijkl_fallback",
+      kind: "stick",
+      label: "IJKL 镜头",
+      keys: {
+        up: resolveToken("common:cameraKeys", 0, "KeyI"),
+        left: resolveToken("common:cameraKeys", 1, "KeyJ"),
+        down: resolveToken("common:cameraKeys", 2, "KeyK"),
+        right: resolveToken("common:cameraKeys", 3, "KeyL"),
+      },
+      x: 56,
+      y: 74,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // State
+  // -------------------------------------------------------------------------
+  function cloneObj(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  let settings = (() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
+      return raw ? Object.assign(cloneObj(DEFAULT_SETTINGS), JSON.parse(raw)) : cloneObj(DEFAULT_SETTINGS);
+    } catch {
+      return cloneObj(DEFAULT_SETTINGS);
+    }
+  })();
+
+  let currentMode = "onFoot";
+  let authenticated = false;
+  let pinInput = "";
+
   const tokenRefCount = new Map();
   const activeTokensUI = new Set();
-  const lockedTokens = new Set();
+  const lockedTokens = new Map(); // token -> button element
 
-  // WebSocket state
   let inputWs = null;
-  let videoWs = null;
   let inputConnected = false;
   let rttMs = null;
-  let videoFpsCount = 0;
-  let videoFpsShown = 0;
-  let videoHasFrames = false;
-  let renderingFrame = false;
+  let webrtcPc = null;
+  let webrtcSid = "";
+  let webrtcFps = 0;
+  let webrtcRetryTimer = null;
   let wakeLock = null;
 
-  // DOM Elements
+  // DOM
+  const pairGateEl = document.getElementById("pairGate");
+  const pinDisplayEl = document.getElementById("pinDisplay");
+  const pairErrorEl = document.getElementById("pairError");
   const stageEl = document.getElementById("stage");
-  const canvasEl = document.getElementById("videoCanvas");
-  const ctx2d = canvasEl.getContext("2d", { alpha: false });
+  const videoEl = document.getElementById("remoteVideo");
   const placeholderEl = document.getElementById("videoPlaceholder");
   const placeholderBadge = document.getElementById("placeholderBadge");
   const placeholderTitle = document.getElementById("placeholderTitle");
@@ -167,28 +255,14 @@
   const controlsLayerEl = document.getElementById("controlsLayer");
   const connDotEl = document.getElementById("connDot");
   const connTextEl = document.getElementById("connText");
+  const focusBannerEl = document.getElementById("focusBanner");
+  const focusTextEl = document.getElementById("focusText");
   const activeKeysBarEl = document.getElementById("activeKeysBar");
   const toastEl = document.getElementById("toast");
-
-  function loadJson(key, fallback) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) return structuredClone(fallback);
-      return Object.assign(structuredClone(fallback), JSON.parse(raw));
-    } catch {
-      return structuredClone(fallback);
-    }
-  }
 
   function saveSettings() {
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
-    } catch {}
-  }
-
-  function savePositions() {
-    try {
-      localStorage.setItem(STORAGE_LAYOUT_KEY, JSON.stringify(customPositions));
     } catch {}
   }
 
@@ -201,21 +275,74 @@
   }
 
   // -------------------------------------------------------------------------
+  // Pairing Gate
+  // -------------------------------------------------------------------------
+  function renderPin() {
+    pinDisplayEl.textContent = pinInput.padEnd(6, "_");
+  }
+
+  async function submitPairing() {
+    if (pinInput.length !== 6) {
+      pairErrorEl.textContent = "请输入完整的 6 位配对码";
+      return;
+    }
+    pairErrorEl.textContent = "验证中…";
+    try {
+      const resp = await fetch("/api/auth/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: pinInput }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        pairErrorEl.textContent = data.error || "配对失败";
+        pinInput = "";
+        renderPin();
+        return;
+      }
+      pairErrorEl.textContent = "";
+      authenticated = true;
+      pairGateEl.classList.add("hidden");
+      await bootAuthenticatedSession();
+    } catch {
+      pairErrorEl.textContent = "无法连接电脑端服务，请检查网络";
+    }
+  }
+
+  document.querySelectorAll("#pairKeypad [data-digit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (pinInput.length >= 6) return;
+      pinInput += btn.dataset.digit;
+      pairErrorEl.textContent = "";
+      renderPin();
+      if (pinInput.length === 6) submitPairing();
+    });
+  });
+
+  document.getElementById("btnPinDel").addEventListener("click", () => {
+    pinInput = pinInput.slice(0, -1);
+    renderPin();
+  });
+
+  document.getElementById("btnPinSubmit").addEventListener("click", submitPairing);
+
+  window.addEventListener("keydown", (e) => {
+    if (authenticated) return;
+    if (/^[0-9]$/.test(e.key) && pinInput.length < 6) {
+      pinInput += e.key;
+      renderPin();
+      if (pinInput.length === 6) submitPairing();
+    } else if (e.key === "Backspace") {
+      pinInput = pinInput.slice(0, -1);
+      renderPin();
+    } else if (e.key === "Enter") {
+      submitPairing();
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // Input Channel & Safety Release
   // -------------------------------------------------------------------------
-  function getTargetHost() {
-    const custom = (settings.serverHost || "").trim();
-    if (custom) {
-      return custom.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
-    }
-    return window.location.host;
-  }
-
-  function wsUrl(path) {
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    return `${proto}//${getTargetHost()}${path}`;
-  }
-
   function sendInput(payload) {
     if (inputWs && inputWs.readyState === WebSocket.OPEN) {
       inputWs.send(JSON.stringify(payload));
@@ -223,35 +350,39 @@
   }
 
   function pressToken(token) {
+    if (!token) return;
     const prev = tokenRefCount.get(token) || 0;
     tokenRefCount.set(token, prev + 1);
     if (prev === 0) {
-      if (MOUSE_TOKENS.has(token)) {
-        sendInput({ t: "md", b: token });
-      } else {
-        sendInput({ t: "kd", c: token });
-      }
+      if (MOUSE_TOKENS.has(token)) sendInput({ t: "md", b: token });
+      else sendInput({ t: "kd", c: token });
       activeTokensUI.add(token);
       renderActiveChips();
     }
   }
 
   function releaseToken(token) {
+    if (!token) return;
     const prev = tokenRefCount.get(token) || 0;
     if (prev <= 1) {
       tokenRefCount.delete(token);
       if (prev === 1) {
-        if (MOUSE_TOKENS.has(token)) {
-          sendInput({ t: "mu", b: token });
-        } else {
-          sendInput({ t: "ku", c: token });
-        }
+        if (MOUSE_TOKENS.has(token)) sendInput({ t: "mu", b: token });
+        else sendInput({ t: "ku", c: token });
       }
       activeTokensUI.delete(token);
       renderActiveChips();
     } else {
       tokenRefCount.set(token, prev - 1);
     }
+  }
+
+  function unlockToken(token) {
+    const el = lockedTokens.get(token);
+    if (!el) return;
+    lockedTokens.delete(token);
+    el.classList.remove("locked", "active");
+    releaseToken(token);
   }
 
   function sendMouseDelta(dx, dy) {
@@ -266,20 +397,12 @@
     });
   }
 
-  function sendChord(tokens) {
-    sendInput({ t: "ch", k: tokens });
-  }
-
-  function sendWheel(delta) {
-    sendInput({ t: "wh", d: delta });
-  }
-
   function releaseAllInputs(reason) {
     tokenRefCount.clear();
     activeTokensUI.clear();
     lockedTokens.clear();
-    document.querySelectorAll(".v-btn.active, .v-btn.locked, .v-stick.active").forEach((el) => {
-      el.classList.remove("active", "locked");
+    document.querySelectorAll(".v-btn.active, .v-btn.locked, .v-stick.active, .v-stick.sprinting").forEach((el) => {
+      el.classList.remove("active", "locked", "sprinting");
     });
     document.querySelectorAll(".stick-knob").forEach((el) => {
       el.style.transform = "translate(0px, 0px)";
@@ -293,45 +416,58 @@
       activeKeysBarEl.innerHTML = "";
       return;
     }
-    const items = [];
-    for (const tok of activeTokensUI) {
-      items.push(`<span class="key-chip">${tok.replace(/^Key/, "")}</span>`);
-    }
-    activeKeysBarEl.innerHTML = items.join("");
+    activeKeysBarEl.innerHTML = Array.from(activeTokensUI)
+      .map((tok) => `<span class="key-chip">${tok.replace(/^Key/, "")}</span>`)
+      .join("");
   }
 
   function updateConnBadge() {
     connDotEl.classList.toggle("online", inputConnected);
+    if (!authenticated) {
+      connTextEl.textContent = "未配对";
+      return;
+    }
     if (!inputConnected) {
       connTextEl.textContent = "重连中…";
       return;
     }
     const parts = [];
     if (rttMs !== null) parts.push(`${rttMs}ms`);
-    if (settings.videoEnabled && videoFpsShown > 0) parts.push(`${videoFpsShown}fps`);
-    else if (!settings.videoEnabled) parts.push("纯控");
+    if (!settings.videoEnabled) parts.push("纯控");
+    else if (webrtcFps > 0) parts.push(`${webrtcFps}fps`);
     connTextEl.textContent = parts.length ? parts.join(" · ") : "已直连";
   }
 
+  function updateFocusBanner(focus) {
+    if (!focus || !focus.guard || focus.focused) {
+      focusBannerEl.classList.remove("visible");
+      return;
+    }
+    const fg = focus.fg || "桌面/其他程序";
+    focusTextEl.textContent = `当前前台为 ${fg}，已自动暂停按键注入`;
+    focusBannerEl.classList.add("visible");
+  }
+
   // -------------------------------------------------------------------------
-  // WebSocket Connections (Input + Video)
+  // WebSocket Input Connection
   // -------------------------------------------------------------------------
-  let inputReconnectTimer = null;
+  let wsReconnectTimer = null;
   function connectInputWs() {
-    clearTimeout(inputReconnectTimer);
+    clearTimeout(wsReconnectTimer);
+    if (!authenticated) return;
     if (inputWs) {
       try {
         inputWs.onclose = null;
         inputWs.close();
       } catch {}
     }
-    const ws = new WebSocket(wsUrl("/ws/input"));
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/input`);
     inputWs = ws;
 
     ws.onopen = () => {
       inputConnected = true;
       updateConnBadge();
-      showToast("键鼠通道已直连");
     };
 
     ws.onmessage = (ev) => {
@@ -341,14 +477,22 @@
           rttMs = Math.max(0, Math.round(performance.now() - msg.ts));
           updateConnBadge();
         } else if (msg.t === "hello") {
-          if (msg.inputBackend === "simulation") {
-            placeholderBadge.textContent = "预览/模拟模式（非 Windows）";
+          updateFocusBanner(msg.focus);
+        } else if (msg.t === "focus") {
+          updateFocusBanner(msg);
+          if (!msg.focused) {
+            tokenRefCount.clear();
+            activeTokensUI.clear();
+            lockedTokens.clear();
+            renderActiveChips();
           }
+        } else if (msg.t === "replaced") {
+          showToast(msg.reason || "控制权已被另一设备接管");
         }
       } catch {}
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       inputConnected = false;
       rttMs = null;
       tokenRefCount.clear();
@@ -356,132 +500,146 @@
       lockedTokens.clear();
       renderActiveChips();
       updateConnBadge();
-      inputReconnectTimer = setTimeout(connectInputWs, 1200);
+      if (ev.code === 4001) return; // Explicitly replaced
+      if (authenticated) {
+        wsReconnectTimer = setTimeout(connectInputWs, 1200);
+      }
     };
 
     ws.onerror = () => {
-      try {
-        ws.close();
-      } catch {}
+      try { ws.close(); } catch {}
     };
   }
 
-  let videoReconnectTimer = null;
-  function connectVideoWs() {
-    clearTimeout(videoReconnectTimer);
-    if (videoWs) {
-      try {
-        videoWs.onclose = null;
-        videoWs.close();
-      } catch {}
+  // -------------------------------------------------------------------------
+  // WebRTC WHEP Low-Latency Video Player (MediaMTX + NVENC)
+  // -------------------------------------------------------------------------
+  function closeWebRtc(stopServerPipeline) {
+    clearTimeout(webrtcRetryTimer);
+    if (webrtcPc) {
+      try { webrtcPc.close(); } catch {}
+      webrtcPc = null;
     }
-    const ws = new WebSocket(wsUrl("/ws/video"));
-    ws.binaryType = "blob";
-    videoWs = ws;
+    videoEl.srcObject = null;
+    webrtcFps = 0;
+    if (webrtcSid) {
+      const sid = webrtcSid;
+      webrtcSid = "";
+      fetch(`/api/webrtc/whep?sid=${encodeURIComponent(sid)}`, { method: "DELETE" }).catch(() => {});
+    }
+    if (stopServerPipeline) {
+      fetch("/api/media/stop", { method: "POST" }).catch(() => {});
+    }
+  }
 
-    ws.onopen = () => {
-      pushVideoConfig();
-    };
+  async function startWebRtc() {
+    closeWebRtc(false);
+    if (!authenticated || !settings.videoEnabled) return;
 
-    ws.onmessage = async (ev) => {
-      if (typeof ev.data === "string") {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.t === "vstatus") {
-            updatePlaceholderState(msg);
-          }
-        } catch {}
-        return;
-      }
+    placeholderEl.classList.remove("hidden");
+    placeholderBadge.textContent = "WebRTC 连接中";
+    placeholderTitle.textContent = "正在连接 NVENC 720p30 硬件视频流…";
+    placeholderDesc.textContent = "首次连接需等待 FFmpeg 捕获 LarpCity 窗口并生成首个关键帧（约 1-2 秒）。";
 
-      // Binary JPEG frame -> GPU accelerated decode & paint
-      if (!settings.videoEnabled) {
-        ws.send(JSON.stringify({ t: "ack" }));
-        return;
-      }
-      if (renderingFrame) {
-        ws.send(JSON.stringify({ t: "ack" }));
-        return;
-      }
-      renderingFrame = true;
-      try {
-        const bitmap = await createImageBitmap(ev.data);
-        if (canvasEl.width !== bitmap.width || canvasEl.height !== bitmap.height) {
-          canvasEl.width = bitmap.width;
-          canvasEl.height = bitmap.height;
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      webrtcPc = pc;
+      pc.addTransceiver("video", { direction: "recvonly" });
+
+      pc.ontrack = (ev) => {
+        if (ev.streams && ev.streams[0]) {
+          videoEl.srcObject = ev.streams[0];
+        } else {
+          const ms = new MediaStream([ev.track]);
+          videoEl.srcObject = ms;
         }
-        ctx2d.drawImage(bitmap, 0, 0);
-        bitmap.close();
-        videoHasFrames = true;
-        videoFpsCount += 1;
+        videoEl.play().catch(() => {});
         placeholderEl.classList.add("hidden");
-      } catch {
-      } finally {
-        renderingFrame = false;
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ t: "ack" }));
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc !== webrtcPc) return;
+        if (pc.connectionState === "connected") {
+          placeholderEl.classList.add("hidden");
+          showToast("WebRTC 画面已接通");
+        } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+          webrtcFps = 0;
+          if (settings.videoEnabled && authenticated) {
+            placeholderEl.classList.remove("hidden");
+            placeholderBadge.textContent = "画面重连中";
+            placeholderTitle.textContent = "WebRTC 连接波动，正在自动恢复…";
+            webrtcRetryTimer = setTimeout(startWebRtc, 1800);
+          }
         }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      // Brief wait for local ICE candidates (capped at 450ms for fast connect)
+      await new Promise((resolve) => {
+        if (pc.iceGatheringState === "complete") return resolve();
+        const timer = setTimeout(resolve, 450);
+        pc.addEventListener("icegatheringstatechange", () => {
+          if (pc.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+
+      const resp = await fetch("/api/webrtc/whep", {
+        method: "POST",
+        headers: { "Content-Type": "application/sdp" },
+        body: pc.localDescription.sdp,
+      });
+
+      if (resp.status === 401) {
+        authenticated = false;
+        pairGateEl.classList.remove("hidden");
+        return;
       }
-    };
 
-    ws.onclose = () => {
-      videoHasFrames = false;
-      videoFpsShown = 0;
-      updateConnBadge();
-      videoReconnectTimer = setTimeout(connectVideoWs, 1600);
-    };
+      if (!resp.ok) {
+        const errText = await resp.text();
+        placeholderBadge.textContent = "等待视频服务就绪";
+        placeholderTitle.textContent = "尚未拉到视频流";
+        placeholderDesc.textContent = errText || "请确认游戏与电脑端 FFmpeg/MediaMTX 已在桌面会话运行。";
+        webrtcRetryTimer = setTimeout(startWebRtc, 3000);
+        return;
+      }
 
-    ws.onerror = () => {
-      try {
-        ws.close();
-      } catch {}
-    };
-  }
-
-  function pushVideoConfig() {
-    if (videoWs && videoWs.readyState === WebSocket.OPEN) {
-      videoWs.send(
-        JSON.stringify({
-          t: "cfg",
-          enabled: Boolean(settings.videoEnabled),
-          width: Number(settings.videoWidth),
-          fps: Number(settings.videoFps),
-          quality: Number(settings.videoQuality),
-        })
-      );
+      webrtcSid = resp.headers.get("X-WHEP-Session") || "";
+      const answerSdp = await resp.text();
+      await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
+    } catch (err) {
+      placeholderBadge.textContent = "WebRTC 协商失败";
+      placeholderTitle.textContent = "视频连接失败";
+      placeholderDesc.textContent = String(err);
+      webrtcRetryTimer = setTimeout(startWebRtc, 3000);
     }
   }
 
-  function updatePlaceholderState(vstatus) {
-    if (!settings.videoEnabled) {
-      placeholderEl.classList.remove("hidden");
-      placeholderBadge.textContent = "纯控制器模式（ToDesk 分屏兼容）";
-      placeholderTitle.textContent = "已关闭电脑端视频采集（0% 画面开销）";
-      placeholderDesc.textContent = "可将本页面与 ToDesk 配合分屏使用；全部 45 项键鼠指令仍保持毫秒级直连。";
-      return;
-    }
-    if (vstatus && vstatus.backend === "demo" && !vstatus.hasPillow) {
-      placeholderEl.classList.remove("hidden");
-      placeholderBadge.textContent = "预览模式（未安装 Pillow/mss）";
-      placeholderTitle.textContent = "虚拟键鼠已就绪 · 等待 Windows 画面采集";
-      placeholderDesc.textContent =
-        "在 Windows 电脑运行 start_windows.bat 自动安装 mss 与 Pillow 后，这里将直接铺满 GTA6 实时画面。";
-      return;
-    }
-    if (!videoHasFrames) {
-      placeholderEl.classList.remove("hidden");
-      placeholderBadge.textContent = "等待首帧画面";
-      placeholderTitle.textContent = "正在拉取电脑端 GTA6 实时画面…";
-      placeholderDesc.textContent = "支持 720p/1080p 低延迟直推，进入游戏后可点顶部【捕获鼠标】锁定 3D 视角。";
-    }
-  }
-
-  // Heartbeat ping (every 1s -> keeps watchdog alive & updates RTT/FPS)
-  setInterval(() => {
-    videoFpsShown = videoFpsCount;
-    videoFpsCount = 0;
+  // Heartbeat + WebRTC real FPS stats
+  setInterval(async () => {
     if (inputWs && inputWs.readyState === WebSocket.OPEN) {
       sendInput({ t: "ping", ts: performance.now() });
+    }
+    if (webrtcPc && webrtcPc.connectionState === "connected") {
+      try {
+        const stats = await webrtcPc.getStats();
+        let fps = 0;
+        stats.forEach((report) => {
+          if (report.type === "inbound-rtp" && report.kind === "video") {
+            if (typeof report.framesPerSecond === "number") {
+              fps = Math.round(report.framesPerSecond);
+            }
+          }
+        });
+        webrtcFps = fps;
+      } catch {}
+    } else {
+      webrtcFps = 0;
     }
     updateConnBadge();
   }, 1000);
@@ -491,7 +649,6 @@
   // -------------------------------------------------------------------------
   const lookPointers = new Map();
   lookPadEl.addEventListener("pointerdown", (e) => {
-    if (editMode) return;
     e.preventDefault();
     lookPadEl.setPointerCapture(e.pointerId);
     lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -509,85 +666,30 @@
     sendMouseDelta(dx, dy);
   });
 
-  function endLookPointer(e) {
+  function endLook(e) {
     if (!lookPointers.has(e.pointerId)) return;
     lookPointers.delete(e.pointerId);
-    if (lookPointers.size === 0) {
-      lookPadEl.classList.remove("active");
-    }
+    if (lookPointers.size === 0) lookPadEl.classList.remove("active");
   }
-  lookPadEl.addEventListener("pointerup", endLookPointer);
-  lookPadEl.addEventListener("pointercancel", endLookPointer);
+  lookPadEl.addEventListener("pointerup", endLook);
+  lookPadEl.addEventListener("pointercancel", endLook);
 
   // -------------------------------------------------------------------------
-  // Control Rendering & Binding (Buttons, Sticks, Drag-Aim, Chords, Scrolls)
+  // Controls Rendering (Auto-Sprint Stick, Throttle Drag+Cruise Lock, etc.)
   // -------------------------------------------------------------------------
-  function getActiveControls() {
-    const base = DEFAULT_LAYOUTS[currentMode] ? [...DEFAULT_LAYOUTS[currentMode]] : [];
-    if (settings.ijklCamera && (currentMode === "onFoot" || currentMode === "vehicle")) {
-      base.push(IJKL_FALLBACK_CONTROL);
-    }
-    return base;
-  }
-
-  function getPos(ctrl) {
-    const saved = customPositions[ctrl.id];
-    if (saved && typeof saved.x === "number" && typeof saved.y === "number") {
-      return saved;
-    }
-    return { x: ctrl.x, y: ctrl.y };
-  }
-
-  function attachEditDrag(el, ctrl) {
-    let dragging = false;
-    let pointerId = null;
-
-    el.addEventListener("pointerdown", (e) => {
-      if (!editMode) return;
-      e.preventDefault();
-      e.stopPropagation();
-      dragging = true;
-      pointerId = e.pointerId;
-      el.setPointerCapture(e.pointerId);
-    });
-
-    el.addEventListener("pointermove", (e) => {
-      if (!dragging || e.pointerId !== pointerId) return;
-      e.preventDefault();
-      const px = Math.max(4, Math.min(96, (e.clientX / window.innerWidth) * 100));
-      const py = Math.max(10, Math.min(94, (e.clientY / window.innerHeight) * 100));
-      el.style.left = `${px.toFixed(2)}%`;
-      el.style.top = `${py.toFixed(2)}%`;
-      customPositions[ctrl.id] = { x: Number(px.toFixed(2)), y: Number(py.toFixed(2)) };
-    });
-
-    const finish = (e) => {
-      if (!dragging || e.pointerId !== pointerId) return;
-      dragging = false;
-      pointerId = null;
-      savePositions();
-    };
-    el.addEventListener("pointerup", finish);
-    el.addEventListener("pointercancel", finish);
-  }
-
   function createButtonElement(ctrl) {
     const el = document.createElement("div");
     el.className = `v-control v-btn ${ctrl.cls || ""}`;
     el.innerHTML = `<span class="lbl">${ctrl.label}</span>${ctrl.sub ? `<span class="sub">${ctrl.sub}</span>` : ""}`;
-    const pos = getPos(ctrl);
-    el.style.left = `${pos.x}%`;
-    el.style.top = `${pos.y}%`;
-
-    attachEditDrag(el, ctrl);
+    el.style.left = `${ctrl.x}%`;
+    el.style.top = `${ctrl.y}%`;
 
     if (ctrl.kind === "scroll") {
       el.addEventListener("pointerdown", (e) => {
-        if (editMode) return;
         e.preventDefault();
         e.stopPropagation();
         el.classList.add("active");
-        sendWheel(ctrl.delta);
+        sendInput({ t: "wh", d: ctrl.delta });
         setTimeout(() => el.classList.remove("active"), 120);
       });
       return el;
@@ -595,40 +697,47 @@
 
     if (ctrl.kind === "chord") {
       el.addEventListener("pointerdown", (e) => {
-        if (editMode) return;
         e.preventDefault();
         e.stopPropagation();
         el.classList.add("active");
-        sendChord(ctrl.chord);
+        sendInput({ t: "ch", k: ctrl.chord });
         setTimeout(() => el.classList.remove("active"), 160);
       });
       return el;
     }
 
-    // Standard hold/button OR hold+dragLook (aim/fire/weapon wheel/puzzle drag)
     const pointers = new Map();
     let lastTapTime = 0;
 
     el.addEventListener("pointerdown", (e) => {
-      if (editMode) return;
       e.preventDefault();
       e.stopPropagation();
       el.setPointerCapture(e.pointerId);
 
-      // Optional double-tap lock for Sprint / Walk
-      if (ctrl.toggleLock && lockedTokens.has(ctrl.token)) {
-        lockedTokens.delete(ctrl.token);
-        el.classList.remove("locked", "active");
-        releaseToken(ctrl.token);
+      // Braking immediately unlocks cruise control on throttle
+      if (ctrl.unlocksToken && lockedTokens.has(ctrl.unlocksToken)) {
+        unlockToken(ctrl.unlocksToken);
+      }
+
+      // Tapping an already-locked button unlocks it
+      if (lockedTokens.has(ctrl.token)) {
+        unlockToken(ctrl.token);
         showToast(`${ctrl.label}已取消锁定`);
         return;
       }
 
       const now = performance.now();
-      const isDoubleTap = ctrl.toggleLock && now - lastTapTime < 300;
+      const isDoubleTap = Boolean(ctrl.toggleLock) && now - lastTapTime < 300;
       lastTapTime = now;
 
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, lockArmed: isDoubleTap });
+      pointers.set(e.pointerId, {
+        startX: e.clientX,
+        startY: e.clientY,
+        x: e.clientX,
+        y: e.clientY,
+        lockArmed: isDoubleTap,
+      });
+
       if (pointers.size === 1) {
         pressToken(ctrl.token);
         el.classList.add("active");
@@ -638,12 +747,24 @@
     el.addEventListener("pointermove", (e) => {
       const st = pointers.get(e.pointerId);
       if (!st) return;
+      e.preventDefault();
+      const dx = e.clientX - st.x;
+      const dy = e.clientY - st.y;
+      st.x = e.clientX;
+      st.y = e.clientY;
+
+      // Driving throttle swipe-up cruise lock (pull upward >= 58px without big sideways drag)
+      if (ctrl.swipeUpLock && !st.lockArmed) {
+        const totalUp = st.startY - e.clientY;
+        const totalSide = Math.abs(e.clientX - st.startX);
+        if (totalUp >= 58 && totalSide < 45) {
+          st.lockArmed = true;
+          el.classList.add("locked");
+          showToast("油门定速巡航已锁定（点油门或踩刹车解除）");
+        }
+      }
+
       if (ctrl.dragLook || ctrl.kind === "drag") {
-        e.preventDefault();
-        const dx = e.clientX - st.x;
-        const dy = e.clientY - st.y;
-        st.x = e.clientX;
-        st.y = e.clientY;
         sendMouseDelta(dx, dy);
       }
     });
@@ -653,10 +774,9 @@
       if (!st) return;
       pointers.delete(e.pointerId);
       if (pointers.size === 0) {
-        if (st.lockArmed && ctrl.toggleLock) {
-          lockedTokens.add(ctrl.token);
+        if (st.lockArmed && (ctrl.toggleLock || ctrl.swipeUpLock)) {
+          lockedTokens.set(ctrl.token, el);
           el.classList.add("locked");
-          showToast(`${ctrl.label}已锁定（再点一次解除）`);
         } else {
           el.classList.remove("active");
           releaseToken(ctrl.token);
@@ -681,21 +801,27 @@
       <div class="stick-knob"></div>
       <span class="stick-tag">${ctrl.label}</span>
     `;
-    const pos = getPos(ctrl);
-    el.style.left = `${pos.x}%`;
-    el.style.top = `${pos.y}%`;
-
-    attachEditDrag(el, ctrl);
+    el.style.left = `${ctrl.x}%`;
+    el.style.top = `${ctrl.y}%`;
 
     const knob = el.querySelector(".stick-knob");
     const heldDirs = new Set();
+    let sprinting = false;
     let activePid = null;
     let centerX = 0;
     let centerY = 0;
-    const maxRadius = ctrl.horizOnly ? 58 : 52;
+    let maxRadius = 50;
     const deadzone = 0.22;
 
-    function syncDirections(nx, ny) {
+    function setAutoSprint(nextSprint) {
+      if (!ctrl.autoSprintToken || nextSprint === sprinting) return;
+      sprinting = nextSprint;
+      el.classList.toggle("sprinting", sprinting);
+      if (sprinting) pressToken(ctrl.autoSprintToken);
+      else releaseToken(ctrl.autoSprintToken);
+    }
+
+    function syncDirections(nx, ny, mag) {
       const next = new Set();
       if (ctrl.keys.left && nx < -deadzone) next.add(ctrl.keys.left);
       if (ctrl.keys.right && nx > deadzone) next.add(ctrl.keys.right);
@@ -703,6 +829,7 @@
         if (ctrl.keys.up && ny < -deadzone) next.add(ctrl.keys.up);
         if (ctrl.keys.down && ny > deadzone) next.add(ctrl.keys.down);
       }
+
       for (const k of heldDirs) {
         if (!next.has(k)) {
           releaseToken(k);
@@ -714,6 +841,17 @@
           pressToken(k);
           heldDirs.add(k);
         }
+      }
+
+      // Outer-ring auto-sprint with hysteresis (engage > 0.84, disengage < 0.72)
+      if (ctrl.autoSprintToken && settings.autoSprint && !ctrl.horizOnly) {
+        if (!sprinting && mag >= 0.84 && ny < -0.25) {
+          setAutoSprint(true);
+        } else if (sprinting && (mag < 0.72 || ny >= -0.1)) {
+          setAutoSprint(false);
+        }
+      } else if (sprinting) {
+        setAutoSprint(false);
       }
     }
 
@@ -727,11 +865,10 @@
         dy *= ratio;
       }
       knob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
-      syncDirections(dx / maxRadius, dy / maxRadius);
+      syncDirections(dx / maxRadius, dy / maxRadius, Math.min(1, dist / maxRadius));
     }
 
     el.addEventListener("pointerdown", (e) => {
-      if (editMode) return;
       e.preventDefault();
       e.stopPropagation();
       if (activePid !== null) return;
@@ -740,6 +877,7 @@
       const rect = el.getBoundingClientRect();
       centerX = rect.left + rect.width / 2;
       centerY = rect.top + rect.height / 2;
+      maxRadius = Math.max(30, (ctrl.horizOnly ? rect.width : rect.height) * 0.34);
       el.classList.add("active");
       updateStick(e.clientX, e.clientY);
     });
@@ -755,7 +893,8 @@
       activePid = null;
       el.classList.remove("active");
       knob.style.transform = "translate(0px, 0px)";
-      syncDirections(0, 0);
+      syncDirections(0, 0, 0);
+      setAutoSprint(false);
     };
     el.addEventListener("pointerup", resetStick);
     el.addEventListener("pointercancel", resetStick);
@@ -765,15 +904,13 @@
 
   function renderControls() {
     controlsLayerEl.innerHTML = "";
-    const controls = getActiveControls();
-    for (const ctrl of controls) {
+    for (const ctrl of buildModeControls(currentMode)) {
       const el = ctrl.kind === "stick" ? createStickElement(ctrl) : createButtonElement(ctrl);
       controlsLayerEl.appendChild(el);
     }
   }
 
   function switchMode(mode) {
-    if (!DEFAULT_LAYOUTS[mode]) return;
     releaseAllInputs(`mode_switch_${mode}`);
     currentMode = mode;
     document.querySelectorAll("#topBar [data-mode]").forEach((btn) => {
@@ -785,29 +922,28 @@
   }
 
   // -------------------------------------------------------------------------
-  // Top Bar, Drawers & Settings Wiring
+  // HUD, Drawers & Settings Wiring
   // -------------------------------------------------------------------------
   document.querySelectorAll("#topBar [data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => switchMode(btn.dataset.mode));
   });
 
-  // Top bar quick keys (Map / Phone / Pause)
-  document.querySelectorAll("#topBar [data-quick-key]").forEach((btn) => {
-    const key = btn.dataset.quickKey;
+  document.querySelectorAll("#topBar [data-quick-action]").forEach((btn) => {
+    const ref = btn.dataset.quickAction;
+    const fallbacks = { "common:map": "KeyM", "common:phone": "KeyT", "common:pause": "Escape" };
     btn.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       btn.classList.add("pressed");
-      pressToken(key);
+      pressToken(resolveToken(ref, 0, fallbacks[ref]));
     });
     const up = () => {
       btn.classList.remove("pressed");
-      releaseToken(key);
+      releaseToken(resolveToken(ref, 0, fallbacks[ref]));
     };
     btn.addEventListener("pointerup", up);
     btn.addEventListener("pointercancel", up);
   });
 
-  // Menu drawer actions
   document.querySelectorAll("[data-drawer-key]").forEach((btn) => {
     const key = btn.dataset.drawerKey;
     btn.addEventListener("pointerdown", (e) => {
@@ -826,8 +962,8 @@
   document.querySelectorAll("[data-drawer-chord]").forEach((btn) => {
     const chord = btn.dataset.drawerChord.split(",");
     btn.addEventListener("click", () => {
-      sendChord(chord);
-      showToast(`已发送组合键 ${chord.join("+")}`);
+      sendInput({ t: "ch", k: chord });
+      showToast(`已发送 ${chord.join("+")}`);
     });
   });
 
@@ -835,37 +971,58 @@
     releaseAllInputs("open_drawer");
     document.getElementById(id).classList.add("open");
   }
-
   function closeDrawer(id) {
     document.getElementById(id).classList.remove("open");
   }
 
   document.getElementById("btnMenuDrawer").addEventListener("click", () => openDrawer("menuDrawer"));
   document.getElementById("btnSettings").addEventListener("click", () => openDrawer("settingsDrawer"));
-
   document.querySelectorAll("[data-close-drawer]").forEach((btn) => {
     btn.addEventListener("click", () => closeDrawer(btn.dataset.closeDrawer));
   });
-
-  document.querySelectorAll(".drawer-backdrop").forEach((backdrop) => {
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) backdrop.classList.remove("open");
+  document.querySelectorAll(".drawer-backdrop").forEach((bd) => {
+    bd.addEventListener("click", (e) => {
+      if (e.target === bd) bd.classList.remove("open");
     });
   });
 
   const triggerCapture = () => {
     sendInput({ t: "cap" });
-    showToast("已单击电脑屏幕中心以捕获游戏鼠标");
+    showToast("已单击游戏窗口中心捕获鼠标");
   };
   document.getElementById("btnCaptureMouse").addEventListener("click", triggerCapture);
   document.getElementById("btnDrawerCapture").addEventListener("click", triggerCapture);
 
-  document.getElementById("btnEmergencyRelease").addEventListener("click", () => {
-    releaseAllInputs("emergency_button");
-    showToast("已释放全部虚拟按键与鼠标键");
+  document.getElementById("btnFocusGame").addEventListener("click", () => {
+    sendInput({ t: "focus_game" });
+    showToast("正在将 GTA6 窗口置顶…");
   });
 
-  // Video toggle button
+  document.getElementById("btnEmergencyRelease").addEventListener("click", () => {
+    releaseAllInputs("emergency_button");
+    showToast("已释放全部虚拟按键");
+  });
+
+  document.getElementById("btnReconnectVideo").addEventListener("click", () => {
+    closeDrawer("menuDrawer");
+    settings.videoEnabled = true;
+    saveSettings();
+    applyVisualSettings();
+    startWebRtc();
+  });
+
+  document.getElementById("btnLogout").addEventListener("click", async () => {
+    releaseAllInputs("logout");
+    closeWebRtc(false);
+    if (inputWs) try { inputWs.close(); } catch {}
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    authenticated = false;
+    pinInput = "";
+    renderPin();
+    closeDrawer("menuDrawer");
+    pairGateEl.classList.remove("hidden");
+  });
+
   const btnToggleVideo = document.getElementById("btnToggleVideo");
   function applyVisualSettings() {
     document.documentElement.style.setProperty("--hud-opacity", String(settings.opacity / 100));
@@ -873,44 +1030,30 @@
     stageEl.classList.toggle("controller-only", !settings.videoEnabled);
     btnToggleVideo.textContent = settings.videoEnabled ? "画面:开" : "纯控模式";
     btnToggleVideo.classList.toggle("warn-active", !settings.videoEnabled);
-    updatePlaceholderState(null);
+    if (!settings.videoEnabled) {
+      placeholderEl.classList.remove("hidden");
+      placeholderBadge.textContent = "纯控模式（0% 视频采集开销）";
+      placeholderTitle.textContent = "已关闭 NVENC 画面推流";
+      placeholderDesc.textContent = "可配合 ToDesk 分屏使用，全部键鼠指令仍保持直连。";
+    }
     updateConnBadge();
   }
 
   btnToggleVideo.addEventListener("click", () => {
     settings.videoEnabled = !settings.videoEnabled;
-    document.getElementById("optVideoEnabled").checked = settings.videoEnabled;
     saveSettings();
     applyVisualSettings();
-    pushVideoConfig();
-    showToast(settings.videoEnabled ? "已开启电脑画面流" : "已切换纯控制器模式（适合 ToDesk 分屏）");
+    if (settings.videoEnabled) {
+      startWebRtc();
+    } else {
+      closeWebRtc(true);
+      showToast("已切至纯控模式并停止电脑视频采集");
+    }
   });
 
-  // Layout edit mode
-  function setEditMode(enabled) {
-    editMode = enabled;
-    if (enabled) releaseAllInputs("edit_layout");
-    document.body.classList.toggle("edit-mode", enabled);
-    document.getElementById("btnEditLayout").classList.toggle("warn-active", enabled);
-  }
-  document.getElementById("btnEditLayout").addEventListener("click", () => setEditMode(!editMode));
-  document.getElementById("btnDoneEdit").addEventListener("click", () => {
-    setEditMode(false);
-    showToast("自定义布局已保存");
-  });
-  document.getElementById("btnResetLayout").addEventListener("click", () => {
-    customPositions = {};
-    savePositions();
-    renderControls();
-    showToast("已恢复默认按键布局");
-  });
-
-  // Fullscreen & WakeLock
   async function requestWakeLock() {
     if ("wakeLock" in navigator) {
-      try {
-        wakeLock = await navigator.wakeLock.request("screen");
-      } catch {}
+      try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
     }
   }
 
@@ -926,24 +1069,20 @@
         await document.exitFullscreen();
       }
     } catch {
-      showToast("请在华为浏览器菜单中点击【全屏】或【添加到桌面】");
+      showToast("请在华为浏览器菜单点击【全屏】或【添加到桌面】");
     }
   });
 
   // Settings form bindings
-  const optVideoEnabled = document.getElementById("optVideoEnabled");
+  const optAutoSprint = document.getElementById("optAutoSprint");
   const optIjklCamera = document.getElementById("optIjklCamera");
   const optSens = document.getElementById("optSens");
   const optInvertY = document.getElementById("optInvertY");
   const optOpacity = document.getElementById("optOpacity");
   const optScale = document.getElementById("optScale");
-  const optVideoWidth = document.getElementById("optVideoWidth");
-  const optVideoFps = document.getElementById("optVideoFps");
-  const optVideoQuality = document.getElementById("optVideoQuality");
-  const optServerHost = document.getElementById("optServerHost");
 
   function syncSettingsUI() {
-    optVideoEnabled.checked = settings.videoEnabled;
+    optAutoSprint.checked = settings.autoSprint;
     optIjklCamera.checked = settings.ijklCamera;
     optSens.value = String(settings.sensitivity);
     document.getElementById("valSens").textContent = String(settings.sensitivity);
@@ -952,45 +1091,32 @@
     document.getElementById("valOpacity").textContent = `${settings.opacity}%`;
     optScale.value = String(settings.scale);
     document.getElementById("valScale").textContent = `${settings.scale}%`;
-    optVideoWidth.value = String(settings.videoWidth);
-    document.getElementById("valWidth").textContent = `${settings.videoWidth}px`;
-    optVideoFps.value = String(settings.videoFps);
-    optVideoQuality.value = String(settings.videoQuality);
-    document.getElementById("valFpsQ").textContent = `${settings.videoFps}fps / Q${settings.videoQuality}`;
-    optServerHost.value = settings.serverHost || "";
   }
 
-  optVideoEnabled.addEventListener("change", () => {
-    settings.videoEnabled = optVideoEnabled.checked;
+  optAutoSprint.addEventListener("change", () => {
+    settings.autoSprint = optAutoSprint.checked;
     saveSettings();
-    applyVisualSettings();
-    pushVideoConfig();
   });
-
   optIjklCamera.addEventListener("change", () => {
     settings.ijklCamera = optIjklCamera.checked;
     saveSettings();
     renderControls();
   });
-
   optSens.addEventListener("input", () => {
     settings.sensitivity = Number(optSens.value);
     document.getElementById("valSens").textContent = String(settings.sensitivity);
     saveSettings();
   });
-
   optInvertY.addEventListener("change", () => {
     settings.invertY = optInvertY.checked;
     saveSettings();
   });
-
   optOpacity.addEventListener("input", () => {
     settings.opacity = Number(optOpacity.value);
     document.getElementById("valOpacity").textContent = `${settings.opacity}%`;
     saveSettings();
     applyVisualSettings();
   });
-
   optScale.addEventListener("input", () => {
     settings.scale = Number(optScale.value);
     document.getElementById("valScale").textContent = `${settings.scale}%`;
@@ -998,56 +1124,61 @@
     applyVisualSettings();
   });
 
-  const onVideoCfgChange = () => {
-    settings.videoWidth = Number(optVideoWidth.value);
-    settings.videoFps = Number(optVideoFps.value);
-    settings.videoQuality = Number(optVideoQuality.value);
-    document.getElementById("valWidth").textContent = `${settings.videoWidth}px`;
-    document.getElementById("valFpsQ").textContent = `${settings.videoFps}fps / Q${settings.videoQuality}`;
-    saveSettings();
-    pushVideoConfig();
-  };
-  optVideoWidth.addEventListener("change", onVideoCfgChange);
-  optVideoFps.addEventListener("change", onVideoCfgChange);
-  optVideoQuality.addEventListener("change", onVideoCfgChange);
-
-  document.getElementById("btnApplyHost").addEventListener("click", () => {
-    settings.serverHost = optServerHost.value.trim();
-    saveSettings();
-    connectInputWs();
-    connectVideoWs();
-    showToast(`正在直连 ${getTargetHost()}`);
-  });
-
   document.getElementById("btnSettingsReset").addEventListener("click", () => {
-    settings = structuredClone(DEFAULT_SETTINGS);
-    customPositions = {};
+    settings = cloneObj(DEFAULT_SETTINGS);
     saveSettings();
-    savePositions();
     syncSettingsUI();
     applyVisualSettings();
     renderControls();
-    pushVideoConfig();
-    showToast("已重置全部设置与布局");
+    showToast("已恢复默认设置");
   });
 
-  // Safety hooks on blur / app switch / page unload
+  // Safety release hooks
   window.addEventListener("blur", () => releaseAllInputs("window_blur"));
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      releaseAllInputs("page_hidden");
-    } else {
-      requestWakeLock();
-    }
+    if (document.hidden) releaseAllInputs("page_hidden");
+    else requestWakeLock();
   });
-  window.addEventListener("beforeunload", () => releaseAllInputs("page_unload"));
+  window.addEventListener("beforeunload", () => {
+    releaseAllInputs("page_unload");
+    closeWebRtc(false);
+  });
   window.addEventListener("contextmenu", (e) => e.preventDefault());
 
   // Boot
-  syncSettingsUI();
-  applyVisualSettings();
-  renderControls();
-  connectInputWs();
-  connectVideoWs();
-  requestWakeLock();
+  async function bootAuthenticatedSession() {
+    try {
+      const kmResp = await fetch("/api/keymap");
+      if (kmResp.ok) {
+        indexKeymap(await kmResp.json());
+      }
+    } catch {}
+    syncSettingsUI();
+    applyVisualSettings();
+    renderControls();
+    connectInputWs();
+    if (settings.videoEnabled) {
+      startWebRtc();
+    }
+    requestWakeLock();
+  }
+
+  async function init() {
+    renderPin();
+    syncSettingsUI();
+    applyVisualSettings();
+    try {
+      const resp = await fetch("/api/auth/status");
+      const data = await resp.json();
+      if (data.authenticated) {
+        authenticated = true;
+        pairGateEl.classList.add("hidden");
+        await bootAuthenticatedSession();
+        return;
+      }
+    } catch {}
+    pairGateEl.classList.remove("hidden");
+  }
+
+  init();
 })();

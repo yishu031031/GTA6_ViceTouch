@@ -1,7 +1,7 @@
 :root {
-  --bg: #080d16;
-  --glass: rgba(12, 20, 34, 0.56);
-  --glass-strong: rgba(10, 17, 29, 0.88);
+  --bg: #070c14;
+  --glass: rgba(11, 19, 32, 0.56);
+  --glass-strong: rgba(9, 16, 28, 0.92);
   --border: rgba(255, 255, 255, 0.22);
   --accent: #2ee6c5;
   --accent-hot: #ff4d8d;
@@ -10,6 +10,7 @@
   --muted: #93adc6;
   --hud-opacity: 0.78;
   --btn-scale: 1;
+  --safe-x: clamp(26px, 3.2vw, 46px);
 }
 
 * {
@@ -36,7 +37,7 @@ html, body {
   position: fixed;
   inset: 0;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 45%, #122036 0%, #070b13 78%);
+  background: #000;
 }
 
 #stage.controller-only {
@@ -44,20 +45,20 @@ html, body {
     linear-gradient(rgba(46, 230, 197, 0.045) 1px, transparent 1px),
     linear-gradient(90deg, rgba(46, 230, 197, 0.045) 1px, transparent 1px),
     radial-gradient(circle at 50% 45%, #101b2d 0%, #060a12 85%);
-  background-size: 40px 40px, 40px 40px, 100% 100%;
+  background-size: 36px 36px, 36px 36px, 100% 100%;
 }
 
-#videoCanvas {
+#remoteVideo {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
-  pointer-events: none;
   background: #000;
+  pointer-events: none;
 }
 
-#stage.controller-only #videoCanvas {
+#stage.controller-only #remoteVideo {
   display: none;
 }
 
@@ -80,11 +81,10 @@ html, body {
 }
 
 #videoPlaceholder .badge {
-  font-size: 13px;
-  letter-spacing: 1px;
+  font-size: 12px;
   color: var(--accent);
   border: 1px solid rgba(46, 230, 197, 0.35);
-  background: rgba(12, 24, 38, 0.72);
+  background: rgba(10, 22, 36, 0.78);
   padding: 4px 12px;
   border-radius: 999px;
   margin-bottom: 10px;
@@ -92,30 +92,26 @@ html, body {
 
 #videoPlaceholder h2 {
   margin: 0 0 6px;
-  font-size: 20px;
+  font-size: clamp(16px, 2.4vw, 22px);
   color: var(--text);
 }
 
 #videoPlaceholder p {
   margin: 0;
-  max-width: 520px;
+  max-width: 500px;
   font-size: 13px;
   line-height: 1.5;
 }
 
-/* Right-half camera look touch surface */
+/* Right-half camera touch pad (respecting right HarmonyOS back-swipe edge) */
 #lookPad {
   position: absolute;
   top: 0;
-  right: 0;
-  width: 62%;
+  right: var(--safe-x);
+  width: calc(60% - var(--safe-x));
   height: 100%;
   z-index: 5;
   touch-action: none;
-}
-
-#lookPad.full-look {
-  width: 100%;
 }
 
 #lookPad .look-hint {
@@ -123,10 +119,9 @@ html, body {
   right: 26%;
   top: 46%;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.24);
+  color: rgba(255, 255, 255, 0.22);
   pointer-events: none;
-  letter-spacing: 1px;
-  transition: opacity 0.3s;
+  transition: opacity 0.25s;
 }
 
 #lookPad.active .look-hint {
@@ -142,14 +137,14 @@ html, body {
   z-index: 40;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 5px;
+  padding: 4px 9px;
   border-radius: 999px;
-  background: rgba(9, 15, 26, 0.76);
+  background: rgba(8, 14, 24, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  max-width: calc(100vw - 16px);
+  max-width: calc(100vw - 24px);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -160,7 +155,7 @@ html, body {
 
 .hud-sep {
   width: 1px;
-  height: 18px;
+  height: 16px;
   background: rgba(255, 255, 255, 0.16);
   flex-shrink: 0;
 }
@@ -177,13 +172,12 @@ html, body {
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.12s, border-color 0.12s, transform 0.08s;
 }
 
 .bar-btn:active,
 .bar-btn.pressed {
   transform: scale(0.95);
-  background: rgba(46, 230, 197, 0.26);
+  background: rgba(46, 230, 197, 0.28);
   border-color: var(--accent);
 }
 
@@ -223,7 +217,30 @@ html, body {
   box-shadow: 0 0 8px #2ee6c5;
 }
 
-/* Active key telemetry strip (subtle, below topBar) */
+/* Focus Guard Banner */
+#focusBanner {
+  position: fixed;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(255, 176, 46, 0.24);
+  border: 1.5px solid var(--accent-warn);
+  backdrop-filter: blur(8px);
+  color: #fff3d6;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#focusBanner.visible {
+  display: flex;
+}
+
 #activeKeysBar {
   position: fixed;
   top: 48px;
@@ -231,32 +248,37 @@ html, body {
   transform: translateX(-50%);
   z-index: 35;
   display: flex;
-  gap: 6px;
+  gap: 5px;
   pointer-events: none;
-  flex-wrap: wrap;
-  justify-content: center;
+}
+
+#focusBanner.visible + #activeKeysBar {
+  top: 86px;
 }
 
 .key-chip {
-  font-size: 11px;
+  font-size: 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   background: rgba(46, 230, 197, 0.22);
   border: 1px solid rgba(46, 230, 197, 0.55);
   color: #cafff5;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 6px;
 }
 
-/* Controls Overlay Layer */
+/* Controls Overlay Layer with HarmonyOS edge safe-area */
 #controlsLayer {
   position: absolute;
-  inset: 0;
+  top: 44px;
+  bottom: 10px;
+  left: var(--safe-x);
+  right: var(--safe-x);
   z-index: 15;
   pointer-events: none;
   opacity: var(--hud-opacity);
 }
 
-/* Generic Virtual Button */
+/* Responsive vmin-scaled controls (never overlap in split-screen or different ratios) */
 .v-control {
   position: absolute;
   pointer-events: auto;
@@ -270,34 +292,33 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: 62px;
-  min-height: 62px;
-  padding: 6px 10px;
+  width: clamp(46px, 9.2vmin, 66px);
+  height: clamp(46px, 9.2vmin, 66px);
+  padding: 4px;
   border-radius: 50%;
   background: var(--glass);
   border: 1.5px solid var(--border);
   color: var(--text);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-  transition: background 0.06s, border-color 0.06s, box-shadow 0.06s;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
 }
 
 .v-btn.pill {
-  border-radius: 16px;
-  min-width: 76px;
-  min-height: 44px;
+  border-radius: 14px;
+  width: clamp(60px, 11.5vmin, 84px);
+  height: clamp(34px, 6.2vmin, 46px);
 }
 
 .v-btn.large {
-  min-width: 82px;
-  min-height: 82px;
+  width: clamp(62px, 12.2vmin, 86px);
+  height: clamp(62px, 12.2vmin, 86px);
 }
 
 .v-btn.pedal {
-  border-radius: 20px;
-  min-width: 88px;
-  min-height: 98px;
+  border-radius: 18px;
+  width: clamp(66px, 12.5vmin, 92px);
+  height: clamp(72px, 14vmin, 104px);
 }
 
 .v-btn.primary {
@@ -306,7 +327,7 @@ html, body {
 }
 
 .v-btn.accent {
-  border-color: rgba(46, 230, 197, 0.6);
+  border-color: rgba(46, 230, 197, 0.62);
   background: rgba(46, 230, 197, 0.18);
 }
 
@@ -316,15 +337,15 @@ html, body {
 }
 
 .v-btn .lbl {
-  font-size: 13px;
+  font-size: clamp(10px, 1.85vmin, 13px);
   font-weight: 700;
-  line-height: 1.15;
+  line-height: 1.1;
   text-align: center;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
 }
 
 .v-btn .sub {
-  font-size: 10px;
+  font-size: clamp(8px, 1.35vmin, 10px);
   color: rgba(220, 238, 255, 0.72);
   margin-top: 2px;
   font-family: ui-monospace, monospace;
@@ -333,127 +354,192 @@ html, body {
 .v-btn.active {
   background: rgba(46, 230, 197, 0.42);
   border-color: #7cffea;
-  box-shadow: 0 0 18px rgba(46, 230, 197, 0.6);
+  box-shadow: 0 0 16px rgba(46, 230, 197, 0.58);
 }
 
 .v-btn.primary.active {
   background: rgba(255, 77, 141, 0.56);
   border-color: #ff9ec2;
-  box-shadow: 0 0 22px rgba(255, 77, 141, 0.72);
+  box-shadow: 0 0 20px rgba(255, 77, 141, 0.72);
 }
 
 .v-btn.locked {
   border-color: var(--accent-warn);
-  box-shadow: 0 0 16px rgba(255, 176, 46, 0.65);
+  background: rgba(255, 176, 46, 0.34);
+  box-shadow: 0 0 18px rgba(255, 176, 46, 0.65);
 }
 
 /* Virtual Joystick */
 .v-stick {
-  width: 156px;
-  height: 156px;
+  width: clamp(114px, 23vmin, 162px);
+  height: clamp(114px, 23vmin, 162px);
   border-radius: 50%;
-  background: rgba(12, 20, 34, 0.44);
+  background: rgba(11, 19, 32, 0.44);
   border: 2px solid rgba(255, 255, 255, 0.25);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 0 22px rgba(0, 0, 0, 0.36);
 }
 
 .v-stick.horiz-only {
-  width: 184px;
-  height: 108px;
-  border-radius: 54px;
+  width: clamp(134px, 26vmin, 190px);
+  height: clamp(76px, 14vmin, 108px);
+  border-radius: 999px;
 }
 
 .v-stick .stick-ring {
   position: absolute;
-  inset: 14px;
+  inset: 12%;
   border-radius: inherit;
   border: 1px dashed rgba(255, 255, 255, 0.16);
   pointer-events: none;
 }
 
+.v-stick.sprinting {
+  border-color: var(--accent-warn);
+  box-shadow: 0 0 22px rgba(255, 176, 46, 0.58);
+}
+
+.v-stick.sprinting .stick-ring {
+  border-color: rgba(255, 176, 46, 0.7);
+}
+
 .v-stick .stick-tag {
   position: absolute;
-  bottom: 8px;
-  font-size: 10px;
-  color: rgba(220, 238, 255, 0.68);
+  bottom: 6px;
+  font-size: clamp(9px, 1.4vmin, 10px);
+  color: rgba(220, 238, 255, 0.72);
   pointer-events: none;
   font-weight: 600;
 }
 
 .v-stick .stick-dir {
   position: absolute;
-  font-size: 10px;
-  color: rgba(255, 255, 255, 0.35);
+  font-size: clamp(9px, 1.4vmin, 10px);
+  color: rgba(255, 255, 255, 0.34);
   pointer-events: none;
   font-family: ui-monospace, monospace;
 }
 
-.v-stick .stick-dir.up { top: 8px; }
-.v-stick .stick-dir.down { bottom: 20px; }
-.v-stick .stick-dir.left { left: 10px; }
-.v-stick .stick-dir.right { right: 10px; }
+.v-stick .stick-dir.up { top: 6px; }
+.v-stick .stick-dir.down { bottom: 18px; }
+.v-stick .stick-dir.left { left: 9px; }
+.v-stick .stick-dir.right { right: 9px; }
 
 .v-stick .stick-knob {
-  width: 62px;
-  height: 62px;
+  width: clamp(42px, 8.6vmin, 62px);
+  height: clamp(42px, 8.6vmin, 62px);
   border-radius: 50%;
   background: radial-gradient(circle at 35% 30%, rgba(124, 255, 234, 0.85), rgba(46, 230, 197, 0.45));
   border: 2px solid rgba(255, 255, 255, 0.72);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
   pointer-events: none;
-  transition: transform 0.04s linear;
 }
 
 .v-stick.active {
   border-color: var(--accent);
-  box-shadow: 0 0 20px rgba(46, 230, 197, 0.35);
 }
 
-/* Edit Layout Mode visual cues */
-body.edit-mode .v-control {
-  outline: 2px dashed var(--accent-warn);
-  outline-offset: 4px;
-  cursor: grab;
-}
-
-#editBanner {
+/* Pairing Gate Overlay */
+#pairGate {
   position: fixed;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 60;
-  display: none;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  border-radius: 14px;
-  background: rgba(255, 176, 46, 0.22);
-  border: 1.5px solid var(--accent-warn);
-  backdrop-filter: blur(10px);
-  color: #fff3d6;
-  font-size: 13px;
-}
-
-body.edit-mode #editBanner {
+  inset: 0;
+  z-index: 100;
+  background: radial-gradient(circle at 50% 35%, #132238 0%, #070b13 80%);
   display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
 }
 
-/* Modal & Drawers */
+#pairGate.hidden {
+  display: none;
+}
+
+.pair-card {
+  width: min(400px, 92vw);
+  background: var(--glass-strong);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 22px;
+  padding: 22px;
+  text-align: center;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65);
+}
+
+.pair-card h1 {
+  margin: 0 0 6px;
+  font-size: 20px;
+}
+
+.pair-card p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pin-display {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: rgba(0, 0, 0, 0.38);
+  border: 1.5px solid rgba(46, 230, 197, 0.45);
+  border-radius: 14px;
+  padding: 12px 10px 12px 20px;
+  margin-bottom: 10px;
+  color: #a9fff0;
+}
+
+.pair-error {
+  min-height: 18px;
+  font-size: 12px;
+  color: #ff7c97;
+  margin-bottom: 10px;
+}
+
+.keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.keypad button {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 700;
+  padding: 13px 0;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.keypad button:active {
+  background: rgba(46, 230, 197, 0.32);
+  border-color: var(--accent);
+}
+
+.keypad button.confirm-key {
+  background: rgba(46, 230, 197, 0.26);
+  border-color: var(--accent);
+  font-size: 15px;
+}
+
+/* Drawers */
 .drawer-backdrop {
   position: fixed;
   inset: 0;
   z-index: 70;
-  background: rgba(4, 8, 15, 0.62);
+  background: rgba(4, 8, 15, 0.64);
   backdrop-filter: blur(6px);
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 14px;
 }
 
 .drawer-backdrop.open {
@@ -461,14 +547,13 @@ body.edit-mode #editBanner {
 }
 
 .drawer-card {
-  width: min(640px, 94vw);
+  width: min(560px, 94vw);
   max-height: 88vh;
   overflow-y: auto;
   background: var(--glass-strong);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 18px;
-  padding: 18px 20px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+  padding: 16px 18px;
   touch-action: pan-y;
 }
 
@@ -476,26 +561,24 @@ body.edit-mode #editBanner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
-  padding-bottom: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .drawer-header h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .setting-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
-@media (max-width: 680px) {
-  .setting-grid {
-    grid-template-columns: 1fr;
-  }
+@media (max-width: 620px) {
+  .setting-grid { grid-template-columns: 1fr; }
 }
 
 .setting-item {
@@ -513,20 +596,8 @@ body.edit-mode #editBanner {
   margin-bottom: 6px;
 }
 
-.setting-item input[type="range"],
-.setting-item select,
-.setting-item input[type="text"] {
+.setting-item input[type="range"] {
   width: 100%;
-}
-
-.setting-item input[type="text"],
-.setting-item select {
-  background: rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 7px 9px;
-  font-size: 13px;
 }
 
 .toggle-row {
@@ -539,7 +610,7 @@ body.edit-mode #editBanner {
 .menu-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .menu-action-btn {
@@ -548,13 +619,13 @@ body.edit-mode #editBanner {
   background: rgba(255, 255, 255, 0.07);
   color: var(--text);
   border-radius: 12px;
-  padding: 12px 10px;
-  font-size: 13px;
+  padding: 10px 8px;
+  font-size: 12px;
   font-weight: 600;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   cursor: pointer;
 }
 
@@ -572,11 +643,11 @@ body.edit-mode #editBanner {
 
 .dpad-box {
   display: grid;
-  grid-template-columns: repeat(3, 56px);
-  grid-template-rows: repeat(3, 48px);
+  grid-template-columns: repeat(3, 52px);
+  grid-template-rows: repeat(3, 44px);
   gap: 6px;
   justify-content: center;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .dpad-box button {
@@ -584,35 +655,34 @@ body.edit-mode #editBanner {
   border: 1px solid rgba(255, 255, 255, 0.2);
   background: rgba(255, 255, 255, 0.08);
   color: var(--text);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
 }
 
 .dpad-box button:active {
   background: rgba(46, 230, 197, 0.38);
-  border-color: var(--accent);
 }
 
 .footer-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 14px;
+  margin-top: 12px;
   justify-content: flex-end;
 }
 
 .toast {
   position: fixed;
-  bottom: 22px;
+  bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 90;
-  background: rgba(10, 20, 34, 0.92);
+  z-index: 95;
+  background: rgba(9, 19, 33, 0.94);
   border: 1px solid var(--accent);
   color: #e6fffb;
-  padding: 8px 16px;
+  padding: 7px 15px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 12px;
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.2s;

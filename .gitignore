@@ -11,6 +11,10 @@ build/
 dist/
 *.spec
 
+# Runtime & binaries
+runtime/
+bin/
+
 # OS & editor
 .DS_Store
 Thumbs.db

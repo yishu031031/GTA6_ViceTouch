@@ -10,9 +10,9 @@ import logging
 import mimetypes
 import socket
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, Optional, Tuple
+from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 logger = logging.getLogger("gta6.ws_http")
@@ -65,12 +65,14 @@ class WebSocketConnection:
         writer: asyncio.StreamWriter,
         path: str,
         query: str,
+        headers: Dict[str, str],
         peer: str,
     ) -> None:
         self.reader = reader
         self.writer = writer
         self.path = path
         self.query = query
+        self.headers = headers
         self.peer = peer
         self.closed = False
         self._write_lock = asyncio.Lock()
@@ -109,8 +111,8 @@ class WebSocketConnection:
         except Exception:
             pass
 
-    async def recv(self, max_size: int = 4 * 1024 * 1024) -> Optional[Tuple[int, bytes]]:
-        """Read next complete text/binary message; returns None on clean/abrupt close."""
+    async def recv(self, max_size: int = 1 * 1024 * 1024) -> Optional[Tuple[int, bytes]]:
+        """Read next complete text/binary message; returns None on close."""
         frag_opcode: Optional[int] = None
         frag_chunks = bytearray()
 
@@ -148,7 +150,6 @@ class WebSocketConnection:
             else:
                 payload = raw
 
-            # Control frames may be interleaved inside fragmented messages
             if opcode == OP_CLOSE:
                 await self.close(1000)
                 return None
@@ -194,7 +195,9 @@ class HttpRequest:
     path: str
     query: str
     headers: Dict[str, str]
+    body: bytes
     peer: str
+    peer_ip: str
 
 
 @dataclass
@@ -203,16 +206,37 @@ class HttpResponse:
     reason: str = "OK"
     body: bytes = b""
     content_type: str = "text/plain; charset=utf-8"
-    headers: Optional[Dict[str, str]] = None
+    headers: Dict[str, str] = field(default_factory=dict)
+    cookies: List[str] = field(default_factory=list)
 
     @classmethod
-    def json(cls, data: dict, status: int = 200) -> "HttpResponse":
-        body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    def json(
+        cls,
+        data: dict,
+        status: int = 200,
+        headers: Optional[Dict[str, str]] = None,
+        cookies: Optional[List[str]] = None,
+    ) -> "HttpResponse":
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        reasons = {
+            200: "OK",
+            201: "Created",
+            400: "Bad Request",
+            401: "Unauthorized",
+            403: "Forbidden",
+            404: "Not Found",
+            429: "Too Many Requests",
+            500: "Internal Server Error",
+            502: "Bad Gateway",
+            503: "Service Unavailable",
+        }
         return cls(
             status=status,
-            reason="OK" if status == 200 else "Error",
+            reason=reasons.get(status, "OK" if status < 400 else "Error"),
             body=body,
             content_type="application/json; charset=utf-8",
+            headers=dict(headers or {}),
+            cookies=list(cookies or []),
         )
 
     @classmethod
@@ -234,9 +258,14 @@ class HttpResponse:
     def not_found(cls, msg: str = "Not Found") -> "HttpResponse":
         return cls(status=404, reason="Not Found", body=msg.encode("utf-8"))
 
+    @classmethod
+    def unauthorized(cls, msg: str = "Unauthorized") -> "HttpResponse":
+        return cls.json({"ok": False, "error": msg}, status=401)
+
 
 HttpHandler = Callable[[HttpRequest], Awaitable[HttpResponse]]
 WsHandler = Callable[[WebSocketConnection], Awaitable[None]]
+WsAuthCheck = Callable[[str, Dict[str, str]], bool]
 
 
 class AsyncWsHttpServer:
@@ -244,9 +273,11 @@ class AsyncWsHttpServer:
         self,
         http_handler: HttpHandler,
         ws_routes: Dict[str, WsHandler],
+        ws_auth_check: Optional[WsAuthCheck] = None,
     ) -> None:
         self.http_handler = http_handler
         self.ws_routes = ws_routes
+        self.ws_auth_check = ws_auth_check
         self._server: Optional[asyncio.base_events.Server] = None
         self.bound_port: int = 0
 
@@ -272,7 +303,8 @@ class AsyncWsHttpServer:
             except OSError:
                 pass
         peer_info = writer.get_extra_info("peername")
-        peer = f"{peer_info[0]}:{peer_info[1]}" if peer_info else "unknown"
+        peer_ip = str(peer_info[0]) if peer_info else "unknown"
+        peer = f"{peer_ip}:{peer_info[1]}" if peer_info else "unknown"
 
         try:
             raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
@@ -296,10 +328,19 @@ class AsyncWsHttpServer:
         for line in lines[1:]:
             if ":" in line:
                 k, v = line.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
+                lk = k.strip().lower()
+                val = v.strip()
+                if lk == "cookie" and lk in headers:
+                    headers[lk] = f"{headers[lk]}; {val}"
+                else:
+                    headers[lk] = val
 
         upgrade = headers.get("upgrade", "").lower()
         if upgrade == "websocket" and path in self.ws_routes:
+            if self.ws_auth_check and not self.ws_auth_check(path, headers):
+                await self._write_http(writer, HttpResponse.unauthorized("Pairing required"))
+                return
+
             ws_key = headers.get("sec-websocket-key", "")
             if not ws_key:
                 await self._write_http(writer, HttpResponse(400, "Bad Request", b"Missing WS key"))
@@ -314,7 +355,7 @@ class AsyncWsHttpServer:
             writer.write(handshake)
             await writer.drain()
 
-            ws = WebSocketConnection(reader, writer, path, query, peer)
+            ws = WebSocketConnection(reader, writer, path, query, headers, peer)
             try:
                 await self.ws_routes[path](ws)
             except Exception as exc:
@@ -323,7 +364,32 @@ class AsyncWsHttpServer:
                 await ws.close()
             return
 
-        req = HttpRequest(method=method, path=path, query=query, headers=headers, peer=peer)
+        # Read request body if Content-Length is present
+        body = b""
+        content_len = 0
+        try:
+            content_len = int(headers.get("content-length", "0") or "0")
+        except ValueError:
+            content_len = 0
+        if content_len > 1 * 1024 * 1024:
+            await self._write_http(writer, HttpResponse(413, "Payload Too Large", b"Too large"))
+            return
+        if content_len > 0:
+            try:
+                body = await asyncio.wait_for(reader.readexactly(content_len), timeout=10.0)
+            except Exception:
+                writer.close()
+                return
+
+        req = HttpRequest(
+            method=method,
+            path=path,
+            query=query,
+            headers=headers,
+            body=body,
+            peer=peer,
+            peer_ip=peer_ip,
+        )
         try:
             resp = await self.http_handler(req)
         except Exception as exc:
@@ -338,13 +404,13 @@ class AsyncWsHttpServer:
             "Content-Type": resp.content_type,
             "Content-Length": str(len(resp.body)),
             "Connection": "close",
-            "Access-Control-Allow-Origin": "*",
         }
-        if resp.headers:
-            hdrs.update(resp.headers)
+        hdrs.update(resp.headers)
         head_lines = [f"HTTP/1.1 {resp.status} {resp.reason}"]
         for k, v in hdrs.items():
             head_lines.append(f"{k}: {v}")
+        for cookie in resp.cookies:
+            head_lines.append(f"Set-Cookie: {cookie}")
         raw = ("\r\n".join(head_lines) + "\r\n\r\n").encode("iso-8859-1")
         try:
             writer.write(raw)

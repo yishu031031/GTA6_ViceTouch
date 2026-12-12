@@ -1,4 +1,4 @@
-"""Main GTA6 LarpCity MatePad Virtual Controller + Low-Latency Stream Server."""
+"""GTA6 ViceTouch Lite: NVENC + gfxcapture + MediaMTX WebRTC + Pairing Auth + Focus Guard."""
 
 from __future__ import annotations
 
@@ -6,16 +6,18 @@ import argparse
 import asyncio
 import json
 import logging
-import os
 import signal
 import socket
 import sys
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Set
+from urllib.parse import parse_qs
 
+from .auth import PairingAuthManager
+from .focus_guard import FocusGuard
 from .keymap import load_and_validate_config
-from .video_stream import ScreenCaptureStreamer, StreamConfig
+from .media_pipeline import MediaPipelineConfig, MediaPipelineManager
 from .win_input import InputStateManager, create_default_backend
 from .ws_http import AsyncWsHttpServer, HttpRequest, HttpResponse, OP_TEXT, WebSocketConnection
 
@@ -28,16 +30,14 @@ DEFAULT_CONFIG_DIR = ROOT_DIR / "config"
 
 
 def discover_local_ips() -> List[str]:
-    """Return local LAN and Tailscale/ZeroTier IPv4 addresses for quick MatePad connection."""
+    """Return local LAN and Tailscale (100.x) IPv4 addresses sorted with Tailscale first."""
     ips: Set[str] = set()
-    # Primary outbound interface IP
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
             ips.add(s.getsockname()[0])
     except OSError:
         pass
-    # Hostname addresses
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             addr = info[4][0]
@@ -45,48 +45,69 @@ def discover_local_ips() -> List[str]:
                 ips.add(addr)
     except OSError:
         pass
-    return sorted(ips) or ["127.0.0.1"]
+
+    # Prefer Tailscale 100.x addresses first, then private LAN
+    ordered = sorted(ips, key=lambda ip: (0 if ip.startswith("100.") else 1, ip))
+    return ordered or ["127.0.0.1"]
 
 
-class Gta6BridgeApp:
+class Gta6ViceTouchLiteApp:
     def __init__(
         self,
         config_path: Path = DEFAULT_CONFIG_PATH,
         web_dir: Path = DEFAULT_WEB_DIR,
         config_dir: Path = DEFAULT_CONFIG_DIR,
         force_simulate: bool = False,
-        stream_config: Optional[StreamConfig] = None,
+        pairing_code: Optional[str] = None,
+        target_exe: str = "larp.exe",
+        disable_focus_guard: bool = False,
+        media_config: Optional[MediaPipelineConfig] = None,
+        ffmpeg_bin: Optional[str] = None,
+        mediamtx_bin: Optional[str] = None,
         watchdog_timeout: float = 2.5,
     ) -> None:
         self.config_path = config_path
         self.web_dir = web_dir.resolve()
         self.config_dir = config_dir.resolve()
         self.config_data, self.config_errors = load_and_validate_config(config_path)
-        if self.config_errors:
-            logger.warning("Config validation warnings: %s", self.config_errors)
 
+        self.ips = discover_local_ips()
+        self.auth = PairingAuthManager(
+            pairing_code=pairing_code,
+            code_file=ROOT_DIR / "runtime" / "pairing_code.txt",
+        )
+        self.focus_guard = FocusGuard(
+            target_exes=[target_exe],
+            enabled=not disable_focus_guard,
+            force_simulate=force_simulate,
+        )
         self.backend = create_default_backend(force_simulate=force_simulate)
         self.input_state = InputStateManager(self.backend)
-        self.streamer = ScreenCaptureStreamer(
-            config=stream_config or StreamConfig(),
-            force_demo=force_simulate,
+        self.media = MediaPipelineManager(
+            root_dir=ROOT_DIR,
+            advertise_ips=self.ips,
+            config=media_config or MediaPipelineConfig(target_exe=target_exe),
+            ffmpeg_bin=ffmpeg_bin,
+            mediamtx_bin=mediamtx_bin,
+            force_simulate=force_simulate,
         )
+
         self.watchdog_timeout = watchdog_timeout
         self.started_at = time.monotonic()
-        self.input_clients: Set[WebSocketConnection] = set()
-        self.video_clients: Set[WebSocketConnection] = set()
+        # Single active controller lease to prevent multi-device conflicts
+        self.active_ws: Optional[WebSocketConnection] = None
+        self._last_focus_state: Optional[bool] = None
+        self._watchdog_task: Optional[asyncio.Task] = None
+
         self.server = AsyncWsHttpServer(
             http_handler=self.handle_http,
-            ws_routes={
-                "/ws/input": self.handle_input_ws,
-                "/ws/video": self.handle_video_ws,
-            },
+            ws_routes={"/ws/input": self.handle_input_ws},
+            ws_auth_check=lambda _path, headers: self.auth.is_authenticated(headers),
         )
-        self._watchdog_task: Optional[asyncio.Task] = None
 
     async def start(self, host: str = "0.0.0.0", port: int = 8765) -> None:
         await self.server.start(host, port)
-        self._watchdog_task = asyncio.create_task(self._safety_watchdog())
+        self._watchdog_task = asyncio.create_task(self._background_monitor())
 
     async def stop(self) -> None:
         if self._watchdog_task is not None:
@@ -97,20 +118,40 @@ class Gta6BridgeApp:
                 pass
             self._watchdog_task = None
         self.input_state.release_all("server_shutdown")
-        self.streamer.shutdown()
-        for ws in list(self.input_clients | self.video_clients):
-            await ws.close(1001, "Server stopping")
+        self.media.stop()
+        if self.active_ws is not None:
+            await self.active_ws.close(1001, "Server stopping")
+            self.active_ws = None
         await self.server.stop()
 
-    async def _safety_watchdog(self) -> None:
-        """Releases any held keys if the tablet freezes or loses Wi-Fi mid-press."""
+    async def _background_monitor(self) -> None:
+        """Runs key-stuck watchdog AND monitors foreground game focus transitions."""
         while True:
-            await asyncio.sleep(0.4)
-            if not self.input_state.has_active_inputs:
-                continue
-            idle = time.monotonic() - self.input_state.last_activity_ts
-            if idle >= self.watchdog_timeout:
-                self.input_state.release_all(f"watchdog_idle_{idle:.1f}s")
+            await asyncio.sleep(0.35)
+            # 1. Watchdog release if idle while keys are held
+            if self.input_state.has_active_inputs:
+                idle = time.monotonic() - self.input_state.last_activity_ts
+                if idle >= self.watchdog_timeout:
+                    self.input_state.release_all(f"watchdog_idle_{idle:.1f}s")
+
+            # 2. Focus Guard check: immediately release held keys if user switched out of GTA6
+            if self.active_ws is not None and not self.active_ws.closed:
+                fs = self.focus_guard.check()
+                if not fs.focused and self.input_state.has_active_inputs:
+                    self.input_state.release_all(f"focus_lost_{fs.foreground_exe}")
+                if self._last_focus_state != fs.focused:
+                    self._last_focus_state = fs.focused
+                    try:
+                        await self.active_ws.send_json(
+                            {
+                                "t": "focus",
+                                "focused": fs.focused,
+                                "fg": fs.foreground_exe,
+                                "guard": fs.guard_enabled,
+                            }
+                        )
+                    except Exception:
+                        pass
 
     def _safe_resolve(self, base: Path, rel_path: str) -> Optional[Path]:
         clean = rel_path.lstrip("/")
@@ -119,60 +160,145 @@ class Gta6BridgeApp:
             candidate.relative_to(base)
         except ValueError:
             return None
-        if candidate.is_file():
-            return candidate
-        return None
+        return candidate if candidate.is_file() else None
 
     async def handle_http(self, req: HttpRequest) -> HttpResponse:
         path = req.path
-        if path == "/api/info":
+
+        # --- Public auth endpoints ---
+        if path == "/api/auth/status" and req.method == "GET":
             return HttpResponse.json(
                 {
-                    "app": "GTA6 LarpCity MatePad Bridge",
+                    "authenticated": self.auth.is_authenticated(req.headers),
+                    "app": "GTA6 ViceTouch Lite",
+                }
+            )
+
+        if path == "/api/auth/pair" and req.method == "POST":
+            try:
+                payload = json.loads(req.body.decode("utf-8"))
+                code = str(payload.get("code", ""))
+            except Exception:
+                return HttpResponse.json({"ok": False, "error": "无效请求"}, status=400)
+            ok, msg, token = self.auth.verify_and_issue_session(code, req.peer_ip)
+            if not ok or not token:
+                status = 429 if "过多" in msg else 401
+                return HttpResponse.json({"ok": False, "error": msg}, status=status)
+            return HttpResponse.json(
+                {"ok": True, "message": msg},
+                status=200,
+                cookies=[self.auth.make_set_cookie(token)],
+            )
+
+        if path == "/api/auth/logout" and req.method == "POST":
+            self.auth.revoke_session(req.headers)
+            return HttpResponse.json(
+                {"ok": True},
+                status=200,
+                cookies=[self.auth.make_clear_cookie()],
+            )
+
+        # --- Public static PWA shell (cannot stream video or control PC until paired) ---
+        if path in ("/", "") and req.method in ("GET", "HEAD"):
+            idx = self.web_dir / "index.html"
+            return HttpResponse.file(idx) if idx.is_file() else HttpResponse.not_found()
+
+        if req.method in ("GET", "HEAD") and path in (
+            "/app.js",
+            "/styles.css",
+            "/manifest.webmanifest",
+            "/icon.svg",
+        ):
+            target = self._safe_resolve(self.web_dir, path)
+            return HttpResponse.file(target) if target else HttpResponse.not_found()
+
+        # --- Everything below requires authenticated session cookie ---
+        if not self.auth.is_authenticated(req.headers):
+            return HttpResponse.unauthorized("请先输入 6 位配对码完成认证")
+
+        if path == "/api/info" and req.method == "GET":
+            fs = self.focus_guard.check()
+            return HttpResponse.json(
+                {
+                    "app": "GTA6 ViceTouch Lite",
                     "platform": sys.platform,
                     "inputBackend": self.backend.name,
-                    "video": self.streamer.status(),
-                    "ips": discover_local_ips(),
+                    "media": self.media.status(),
+                    "focus": {
+                        "focused": fs.focused,
+                        "foregroundExe": fs.foreground_exe,
+                        "guardEnabled": fs.guard_enabled,
+                    },
+                    "ips": self.ips,
                     "port": self.server.bound_port,
                     "uptimeSec": round(time.monotonic() - self.started_at, 1),
-                    "inputClients": len(self.input_clients),
-                    "videoClients": len(self.video_clients),
-                    "activeKeys": sorted(self.input_state.pressed_keys),
-                    "activeMouse": sorted(self.input_state.pressed_mouse),
-                    "totalInputEvents": self.input_state.total_events,
+                    "hasActiveController": self.active_ws is not None,
                     "configErrors": self.config_errors,
                 }
             )
 
-        if path == "/api/keymap":
+        if path == "/api/keymap" and req.method == "GET":
             return HttpResponse.json(self.config_data)
 
-        if path.startswith("/config/"):
+        if path.startswith("/config/") and req.method in ("GET", "HEAD"):
             target = self._safe_resolve(self.config_dir, path[len("/config/") :])
-            if target:
-                return HttpResponse.file(target)
-            return HttpResponse.not_found("Config file not found")
+            return HttpResponse.file(target) if target else HttpResponse.not_found()
 
-        if path == "/" or path == "":
-            index_file = self.web_dir / "index.html"
-            if index_file.is_file():
-                return HttpResponse.file(index_file)
-            return HttpResponse.not_found("web/index.html missing")
+        if path == "/api/webrtc/whep" and req.method == "POST":
+            loop = asyncio.get_running_loop()
+            status, body, out_hdrs = await loop.run_in_executor(
+                None, self.media.proxy_whep_offer, req.body
+            )
+            ctype = "application/sdp" if status in (200, 201) else "text/plain; charset=utf-8"
+            return HttpResponse(
+                status=status,
+                reason="Created" if status == 201 else ("OK" if status == 200 else "Error"),
+                body=body,
+                content_type=ctype,
+                headers=out_hdrs,
+            )
 
-        static_file = self._safe_resolve(self.web_dir, path)
-        if static_file:
-            return HttpResponse.file(static_file)
+        if path == "/api/webrtc/whep" and req.method == "DELETE":
+            qs = parse_qs(req.query)
+            sid = qs.get("sid", [""])[0]
+            loop = asyncio.get_running_loop()
+            status, body = await loop.run_in_executor(None, self.media.proxy_whep_delete, sid)
+            return HttpResponse(status=status, reason="OK", body=body)
+
+        if path == "/api/media/stop" and req.method == "POST":
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, self.media.stop)
+            return HttpResponse.json({"ok": True, "media": self.media.status()})
+
         return HttpResponse.not_found(f"Not Found: {path}")
 
     async def handle_input_ws(self, ws: WebSocketConnection) -> None:
-        self.input_clients.add(ws)
-        logger.info("Input client connected: %s", ws.peer)
+        # Single active controller lease: cleanly replace any previous controller
+        prev = self.active_ws
+        if prev is not None and prev is not ws:
+            self.input_state.release_all("controller_takeover")
+            try:
+                await prev.send_json({"t": "replaced", "reason": "另一设备已接管控制权"})
+                await prev.close(4001, "Replaced by newer controller")
+            except Exception:
+                pass
+
+        self.active_ws = ws
+        self._last_focus_state = None
+        logger.info("Authenticated controller connected: %s", ws.peer)
         try:
+            fs = self.focus_guard.check()
+            self._last_focus_state = fs.focused
             await ws.send_json(
                 {
                     "t": "hello",
                     "inputBackend": self.backend.name,
-                    "video": self.streamer.status(),
+                    "media": self.media.status(),
+                    "focus": {
+                        "focused": fs.focused,
+                        "fg": fs.foreground_exe,
+                        "guard": fs.guard_enabled,
+                    },
                 }
             )
             while True:
@@ -188,12 +314,55 @@ class Gta6BridgeApp:
                     continue
                 await self._dispatch_input_message(ws, data)
         finally:
-            self.input_clients.discard(ws)
-            self.input_state.release_all(f"client_disconnect_{ws.peer}")
-            logger.info("Input client disconnected: %s", ws.peer)
+            if self.active_ws is ws:
+                self.active_ws = None
+                self.input_state.release_all(f"client_disconnect_{ws.peer}")
+            logger.info("Controller disconnected: %s", ws.peer)
 
     async def _dispatch_input_message(self, ws: WebSocketConnection, data: Dict) -> None:
         mtype = data.get("t")
+        if mtype == "ping":
+            self.input_state.last_activity_ts = time.monotonic()
+            await ws.send_json({"t": "pong", "ts": data.get("ts", 0)})
+            return
+
+        if mtype == "ra":
+            released = self.input_state.release_all(str(data.get("r", "client_request")))
+            await ws.send_json({"t": "released", **released})
+            return
+
+        if mtype == "focus_game":
+            ok = self.focus_guard.focus_game_window()
+            fs = self.focus_guard.check()
+            self._last_focus_state = fs.focused
+            await ws.send_json(
+                {
+                    "t": "focus",
+                    "focused": fs.focused,
+                    "fg": fs.foreground_exe,
+                    "guard": fs.guard_enabled,
+                    "actionOk": ok,
+                }
+            )
+            return
+
+        # Enforce Focus Guard on all input injection events
+        fs = self.focus_guard.check()
+        if not fs.focused:
+            if self.input_state.has_active_inputs:
+                self.input_state.release_all(f"focus_blocked_{fs.foreground_exe}")
+            if self._last_focus_state is not False:
+                self._last_focus_state = False
+                await ws.send_json(
+                    {
+                        "t": "focus",
+                        "focused": False,
+                        "fg": fs.foreground_exe,
+                        "guard": fs.guard_enabled,
+                    }
+                )
+            return
+
         if mtype == "kd":
             self.input_state.key_down(str(data.get("c", "")))
         elif mtype == "ku":
@@ -213,140 +382,67 @@ class Gta6BridgeApp:
                 asyncio.create_task(self.input_state.chord([str(k) for k in keys], hold_ms))
         elif mtype == "cap":
             self.input_state.click_center()
-        elif mtype == "ra":
-            released = self.input_state.release_all(str(data.get("r", "client_request")))
-            await ws.send_json({"t": "released", **released})
-        elif mtype == "ping":
-            self.input_state.last_activity_ts = time.monotonic()
-            await ws.send_json({"t": "pong", "ts": data.get("ts", 0)})
-        elif mtype == "batch":
-            items = data.get("items")
-            if isinstance(items, list):
-                for item in items:
-                    if isinstance(item, dict):
-                        await self._dispatch_input_message(ws, item)
-
-    async def handle_video_ws(self, ws: WebSocketConnection) -> None:
-        self.video_clients.add(ws)
-        enabled = True
-        subscribed = False
-        ack_event = asyncio.Event()
-        ack_event.set()  # Allow first frame immediately
-
-        def set_enabled(flag: bool) -> None:
-            nonlocal enabled, subscribed
-            enabled = flag
-            if enabled and not subscribed:
-                self.streamer.subscribe()
-                subscribed = True
-            elif not enabled and subscribed:
-                self.streamer.unsubscribe()
-                subscribed = False
-
-        set_enabled(True)
-        logger.info("Video client connected: %s", ws.peer)
-
-        async def recv_control_loop() -> None:
-            while not ws.closed:
-                msg = await ws.recv()
-                if msg is None:
-                    break
-                opcode, payload = msg
-                if opcode != OP_TEXT:
-                    continue
-                try:
-                    data = json.loads(payload.decode("utf-8"))
-                except Exception:
-                    continue
-                mtype = data.get("t")
-                if mtype == "ack":
-                    ack_event.set()
-                elif mtype == "cfg":
-                    if "enabled" in data:
-                        set_enabled(bool(data["enabled"]))
-                    status = self.streamer.update_config(
-                        width=data.get("width"),
-                        fps=data.get("fps"),
-                        quality=data.get("quality"),
-                    )
-                    await ws.send_json({"t": "vstatus", **status, "enabled": enabled})
-
-        recv_task = asyncio.create_task(recv_control_loop())
-        last_frame_id = 0
-        try:
-            await ws.send_json({"t": "vstatus", **self.streamer.status(), "enabled": enabled})
-            loop = asyncio.get_running_loop()
-            while not ws.closed:
-                if not enabled:
-                    await asyncio.sleep(0.2)
-                    continue
-                try:
-                    await asyncio.wait_for(ack_event.wait(), timeout=0.6)
-                except asyncio.TimeoutError:
-                    pass
-                if ws.closed or not enabled:
-                    continue
-                fid, frame_bytes = await loop.run_in_executor(
-                    None, self.streamer.get_frame_after, last_frame_id, 0.35
-                )
-                if frame_bytes is not None and fid != last_frame_id:
-                    last_frame_id = fid
-                    ack_event.clear()
-                    await ws.send_binary(frame_bytes)
-                else:
-                    await asyncio.sleep(0.05)
-        finally:
-            recv_task.cancel()
-            try:
-                await recv_task
-            except asyncio.CancelledError:
-                pass
-            set_enabled(False)
-            self.video_clients.discard(ws)
-            logger.info("Video client disconnected: %s", ws.peer)
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="GTA6 LarpCity MatePad Virtual Keyboard/Mouse + Screen Stream Server"
+        description="GTA6 ViceTouch Lite (NVENC + gfxcapture + MediaMTX WebRTC + SendInput)"
     )
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8765, help="HTTP & WebSocket port (default: 8765)")
-    parser.add_argument("--width", type=int, default=1280, help="Stream width px (default: 1280)")
-    parser.add_argument("--fps", type=int, default=30, help="Target stream FPS (default: 30)")
-    parser.add_argument("--quality", type=int, default=65, help="JPEG quality 30-90 (default: 65)")
-    parser.add_argument("--monitor", type=int, default=1, help="Monitor index for mss (default: 1)")
-    parser.add_argument(
-        "--simulate",
-        action="store_true",
-        help="Force simulation mode (dry-run inputs + demo stream)",
-    )
+    parser.add_argument("--port", type=int, default=8765, help="HTTP & WS port (default: 8765)")
+    parser.add_argument("--target-exe", default="larp.exe", help="Game executable for gfxcapture & focus guard")
+    parser.add_argument("--width", type=int, default=1280, help="Stream width (default: 1280)")
+    parser.add_argument("--height", type=int, default=720, help="Stream height (default: 720)")
+    parser.add_argument("--fps", type=int, default=30, help="Output stream FPS (default: 30)")
+    parser.add_argument("--capture-fps", type=int, default=60, help="gfxcapture max FPS (default: 60)")
+    parser.add_argument("--bitrate", default="4M", help="NVENC bitrate (default: 4M)")
+    parser.add_argument("--webrtc-port", type=int, default=8189, help="MediaMTX WebRTC ICE UDP/TCP port (default: 8189)")
+    parser.add_argument("--capture-mode", choices=["window", "monitor"], default="window")
+    parser.add_argument("--pairing-code", default=None, help="Optional fixed 6-digit pairing code")
+    parser.add_argument("--no-focus-guard", action="store_true", help="Disable foreground game window guard")
+    parser.add_argument("--ffmpeg", default=None, help="Explicit FFmpeg binary path")
+    parser.add_argument("--mediamtx", default=None, help="Explicit MediaMTX binary path")
+    parser.add_argument("--simulate", action="store_true", help="Force dry-run simulation mode")
     return parser.parse_args(argv)
 
 
 async def run_server_forever(args: argparse.Namespace) -> None:
-    app = Gta6BridgeApp(
+    media_cfg = MediaPipelineConfig(
+        target_exe=args.target_exe,
+        width=args.width,
+        height=args.height,
+        capture_max_fps=args.capture_fps,
+        output_fps=args.fps,
+        bitrate=args.bitrate,
+        webrtc_media_port=args.webrtc_port,
+        capture_mode=args.capture_mode,
+    )
+    app = Gta6ViceTouchLiteApp(
         force_simulate=args.simulate,
-        stream_config=StreamConfig(
-            width=args.width,
-            fps=args.fps,
-            quality=args.quality,
-            monitor=args.monitor,
-        ),
+        pairing_code=args.pairing_code,
+        target_exe=args.target_exe,
+        disable_focus_guard=args.no_focus_guard,
+        media_config=media_cfg,
+        ffmpeg_bin=args.ffmpeg,
+        mediamtx_bin=args.mediamtx,
     )
     await app.start(args.host, args.port)
-    ips = discover_local_ips()
-    print("\n" + "=" * 64)
-    print("  GTA6 · LarpCity MatePad 虚拟键鼠 & 画面直连服务已启动")
-    print("=" * 64)
-    print(f"  输入引擎 : {app.backend.name}")
-    print(f"  画面采集 : {app.streamer.backend_name} ({args.width}px @ {args.fps}fps, Q={args.quality})")
-    print("  在华为 MatePad 浏览器打开以下任意直连地址：")
-    for ip in ips:
-        print(f"    -> http://{ip}:{app.server.bound_port}")
-    print("  提示：全屏游玩点击顶部【全屏】；若改用 ToDesk 分屏，可一键关闭画面流。")
-    print("  按 Ctrl+C 停止服务（会自动释放全部虚拟按键）。")
-    print("=" * 64 + "\n", flush=True)
+
+    print("\n" + "=" * 66)
+    print("  GTA6 · ViceTouch Lite (NVENC + gfxcapture + MediaMTX WebRTC)")
+    print("=" * 66)
+    print(f"  输入引擎   : {app.backend.name}  (焦点保护: {'开启 -> ' + args.target_exe if not args.no_focus_guard else '关闭'})")
+    print(f"  FFmpeg     : {app.media.ffmpeg_bin or '未找到'}")
+    print(f"  MediaMTX   : {app.media.mediamtx_bin or '未找到 (请放 bin/mediamtx.exe)'}")
+    print(f"  推流参数   : {args.width}x{args.height} @ {args.fps}fps (采集上限 {args.capture_fps}fps) / {args.bitrate} NVENC P2 ULL")
+    print(f"  WebRTC端口 : UDP/TCP {args.webrtc_port}  (HTTP/RTSP 仅绑定 127.0.0.1)")
+    print("-" * 66)
+    print(f"  >>> 一次性配对码 (PIN):  {app.auth.pairing_code}  <<<")
+    print("  在华为 MatePad 浏览器打开以下地址并输入配对码：")
+    for ip in app.ips:
+        tag = " (Tailscale)" if ip.startswith("100.") else " (局域网)"
+        print(f"    -> http://{ip}:{app.server.bound_port}{tag}")
+    print("=" * 66 + "\n", flush=True)
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
