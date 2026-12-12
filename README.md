@@ -6,7 +6,7 @@
 
 **专为华为 MatePad（HarmonyOS 5.1）打造的 GTA6（LarpCity Classic PC）全屏低延迟画面直推与多点触控虚拟键鼠**
 
-[![Branch](https://img.shields.io/badge/Branch-vice--touch--lite-ff4d94?style=for-the-badge)](https://github.com/yishu031031/GTA6_ViceTouch/tree/vice-touch-lite)
+[![Release](https://img.shields.io/badge/GTA6-ViceTouch_Lite-ff4d94?style=for-the-badge)](https://github.com/yishu031031/GTA6_ViceTouch)
 [![Video](https://img.shields.io/badge/NVENC-H.264_WebRTC_720p30-2ee6c5?style=for-the-badge&logo=nvidia&logoColor=white)](#二低延迟硬件编码管线)
 [![Input](https://img.shields.io/badge/Input-Win32_SendInput_45_Actions-ffb02e?style=for-the-badge)](#三双指流畅操控设计)
 [![Client](https://img.shields.io/badge/Client-MatePad_HarmonyOS_5.1_PWA-4cc9f0?style=for-the-badge)](#五快速开始3-步开玩)
@@ -116,10 +116,10 @@ flowchart LR
 
 ### 第 1 步：在 Windows 电脑准备环境
 * 确保已安装 Python 3.10+（推荐 Miniconda；自动复用 `imageio_ffmpeg` 内置的 FFmpeg 9.0.2 或系统 PATH 中的 FFmpeg 9+）；
-* 克隆 `vice-touch-lite` 分支到独立目录：
+* 克隆仓库到本地目录：
   ```bash
-  git clone -b vice-touch-lite https://github.com/yishu031031/GTA6_ViceTouch.git GTA6_ViceTouch_Lite
-  cd GTA6_ViceTouch_Lite
+  git clone https://github.com/yishu031031/GTA6_ViceTouch.git
+  cd GTA6_ViceTouch
   ```
 * 放行 Windows 入站防火墙端口：**`TCP 8765`**（网页与键鼠）和 **`UDP/TCP 8189`**（WebRTC 媒体流）。
 
@@ -147,7 +147,7 @@ start_windows.bat
 ## 六、项目结构
 
 ```text
-GTA6_ViceTouch (branch: vice-touch-lite)
+GTA6_ViceTouch (main)
 ├── config/
 │   ├── GTA6-LarpCity-Classic.json   # 45 项 Classic PC 键鼠单一配置源
 │   └── GTA6-LarpCity-Classic.html   # 键鼠速查表（平板菜单内可直接查阅）
@@ -171,10 +171,6 @@ GTA6_ViceTouch (branch: vice-touch-lite)
 │   └── test_bridge.py               # 单元测试 + 鉴权/焦点保护/WebSocket 端到端测试
 └── start_windows.bat                # Windows 交互桌面一键启动脚本
 ```
-
-### 分支说明
-* `vice-touch-lite`（当前分支）：极简流畅版，采用 **NVENC + gfxcapture + MediaMTX WebRTC + 配对鉴权 + 焦点保护**。
-* `main`：初代原型版（轻量 JPEG 画面直推 + 键鼠控制）。
 
 ---
 
