@@ -26,7 +26,11 @@ class PairingAuthManager:
         self.code_file = code_file
         self.max_attempts_per_min = max_attempts_per_min
         self._sessions: Set[str] = set()
+        self._used_codes: Set[str] = set()
         self._failed_attempts: Dict[str, Deque[float]] = {}
+        self._write_code()
+
+    def _write_code(self) -> None:
         if self.code_file is not None:
             self.code_file.parent.mkdir(parents=True, exist_ok=True)
             self.code_file.write_text(self.pairing_code + "\n", encoding="utf-8")
@@ -45,7 +49,7 @@ class PairingAuthManager:
 
     def is_authenticated(self, headers: Dict[str, str]) -> bool:
         token = self.extract_session_token(headers)
-        if not token:
+        if not token or not token.isascii():
             return False
         for valid in self._sessions:
             if hmac.compare_digest(token, valid):
@@ -61,7 +65,7 @@ class PairingAuthManager:
         if len(bucket) >= self.max_attempts_per_min:
             return False, "尝试次数过多，请 1 分钟后再试", None
 
-        cleaned = "".join(ch for ch in str(code) if ch.isdigit())
+        cleaned = "".join(ch for ch in str(code) if ch in "0123456789")
         if len(cleaned) != len(self.pairing_code) or not hmac.compare_digest(
             cleaned, self.pairing_code
         ):
@@ -70,6 +74,12 @@ class PairingAuthManager:
             return False, f"配对码错误（剩余 {remaining} 次机会）", None
 
         bucket.clear()
+        self._used_codes.add(self.pairing_code)
+        while self.pairing_code in self._used_codes:
+            self.pairing_code = f"{secrets.randbelow(1_000_000):06d}"
+        self._write_code()
+        # Only the latest paired tablet can use the keyboard and video.
+        self._sessions.clear()
         token = secrets.token_urlsafe(32)
         self._sessions.add(token)
         return True, "配对成功", token
@@ -80,7 +90,7 @@ class PairingAuthManager:
             self._sessions.discard(token)
 
     def make_set_cookie(self, token: str, max_age: int = 86400 * 7) -> str:
-        return f"{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}"
+        return f"{COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"
 
     def make_clear_cookie(self) -> str:
-        return f"{COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+        return f"{COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"

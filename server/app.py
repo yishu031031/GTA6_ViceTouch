@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import ipaddress
 import logging
 import signal
 import socket
@@ -32,16 +33,13 @@ DEFAULT_CONFIG_DIR = ROOT_DIR / "config"
 def discover_local_ips() -> List[str]:
     """Return local LAN and Tailscale (100.x) IPv4 addresses sorted with Tailscale first."""
     ips: Set[str] = set()
+    # Exclude automatic link-local and fake proxy addresses from ICE candidates.
+    allowed = tuple(ipaddress.ip_network(s) for s in (
+        "100.64.0.0/10", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"
+    ))
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            ips.add(s.getsockname()[0])
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            addr = info[4][0]
-            if not addr.startswith("127."):
+        for addr in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if any(ipaddress.ip_address(addr) in n for n in allowed):
                 ips.add(addr)
     except OSError:
         pass
@@ -96,6 +94,13 @@ class Gta6ViceTouchLiteApp:
         self.started_at = time.monotonic()
         # Single active controller lease to prevent multi-device conflicts
         self.active_ws: Optional[WebSocketConnection] = None
+        self._chord: Optional[asyncio.Task] = None
+        self._media_idle_since: Optional[float] = None
+        self._allowed_tokens = {
+            token for mode in self.config_data["modes"] for action in mode["actions"]
+            for field in ("inputs", "alternatives")
+            for group in action.get(field, []) for token in group if token != "AltLeft"
+        }
         self._last_focus_state: Optional[bool] = None
         self._watchdog_task: Optional[asyncio.Task] = None
 
@@ -117,28 +122,62 @@ class Gta6ViceTouchLiteApp:
             except asyncio.CancelledError:
                 pass
             self._watchdog_task = None
-        self.input_state.release_all("server_shutdown")
+        self._release("server_shutdown")
         self.media.stop()
         if self.active_ws is not None:
             await self.active_ws.close(1001, "Server stopping")
             self.active_ws = None
         await self.server.stop()
 
+    def _release(self, reason: str) -> dict:
+        if self._chord is not None:
+            self._chord.cancel()
+            self._chord = None
+        return self.input_state.release_all(reason)
+
+    async def _end_session(self) -> None:
+        ws = self.active_ws
+        self.active_ws = None
+        self._release("session_changed")
+        if ws is not None:
+            await ws.close(4003, "Session ended")
+        await asyncio.to_thread(self.media.stop)
+
     async def _background_monitor(self) -> None:
         """Runs key-stuck watchdog AND monitors foreground game focus transitions."""
         while True:
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.1)
+            now = time.monotonic()
+            ws = self.active_ws
             # 1. Watchdog release if idle while keys are held
             if self.input_state.has_active_inputs:
                 idle = time.monotonic() - self.input_state.last_activity_ts
                 if idle >= self.watchdog_timeout:
-                    self.input_state.release_all(f"watchdog_idle_{idle:.1f}s")
+                    self._release(f"watchdog_idle_{idle:.1f}s")
+                    if ws is not None:
+                        try:
+                            await ws.send_json({"t": "reset"})
+                        except OSError:
+                            pass
+
+            if ws is None or ws.closed:
+                if self._media_idle_since is None:
+                    self._media_idle_since = now
+                elif now - self._media_idle_since >= self.media.config.idle_timeout:
+                    if self.media.status()["active"]:
+                        await asyncio.to_thread(self.media.stop)
+                    self._media_idle_since = now
+            else:
+                self._media_idle_since = None
+                if now - self.input_state.last_activity_ts > 8:
+                    await ws.close(4000, "Heartbeat overdue")
+                    continue
 
             # 2. Focus Guard check: immediately release held keys if user switched out of GTA6
             if self.active_ws is not None and not self.active_ws.closed:
                 fs = self.focus_guard.check()
                 if not fs.focused and self.input_state.has_active_inputs:
-                    self.input_state.release_all(f"focus_lost_{fs.foreground_exe}")
+                    self._release(f"focus_lost_{fs.foreground_exe}")
                 if self._last_focus_state != fs.focused:
                     self._last_focus_state = fs.focused
                     try:
@@ -184,6 +223,8 @@ class Gta6ViceTouchLiteApp:
             if not ok or not token:
                 status = 429 if "过多" in msg else 401
                 return HttpResponse.json({"ok": False, "error": msg}, status=status)
+            if self.active_ws is not None or self.media.status()["active"]:
+                await self._end_session()
             return HttpResponse.json(
                 {"ok": True, "message": msg},
                 status=200,
@@ -191,7 +232,9 @@ class Gta6ViceTouchLiteApp:
             )
 
         if path == "/api/auth/logout" and req.method == "POST":
-            self.auth.revoke_session(req.headers)
+            if self.auth.is_authenticated(req.headers):
+                self.auth.revoke_session(req.headers)
+                await self._end_session()
             return HttpResponse.json(
                 {"ok": True},
                 status=200,
@@ -276,7 +319,7 @@ class Gta6ViceTouchLiteApp:
         # Single active controller lease: cleanly replace any previous controller
         prev = self.active_ws
         if prev is not None and prev is not ws:
-            self.input_state.release_all("controller_takeover")
+            self._release("controller_takeover")
             try:
                 await prev.send_json({"t": "replaced", "reason": "另一设备已接管控制权"})
                 await prev.close(4001, "Replaced by newer controller")
@@ -284,6 +327,8 @@ class Gta6ViceTouchLiteApp:
                 pass
 
         self.active_ws = ws
+        self.input_state.last_activity_ts = time.monotonic()
+        self._media_idle_since = None
         self._last_focus_state = None
         logger.info("Authenticated controller connected: %s", ws.peer)
         try:
@@ -312,11 +357,14 @@ class Gta6ViceTouchLiteApp:
                     data = json.loads(payload.decode("utf-8"))
                 except Exception:
                     continue
-                await self._dispatch_input_message(ws, data)
+                if self.active_ws is not ws or not self.auth.is_authenticated(ws.headers):
+                    break
+                if isinstance(data, dict):
+                    await self._dispatch_input_message(ws, data)
         finally:
             if self.active_ws is ws:
                 self.active_ws = None
-                self.input_state.release_all(f"client_disconnect_{ws.peer}")
+                self._release(f"client_disconnect_{ws.peer}")
             logger.info("Controller disconnected: %s", ws.peer)
 
     async def _dispatch_input_message(self, ws: WebSocketConnection, data: Dict) -> None:
@@ -327,7 +375,7 @@ class Gta6ViceTouchLiteApp:
             return
 
         if mtype == "ra":
-            released = self.input_state.release_all(str(data.get("r", "client_request")))
+            released = self._release(str(data.get("r", "client_request")))
             await ws.send_json({"t": "released", **released})
             return
 
@@ -350,7 +398,7 @@ class Gta6ViceTouchLiteApp:
         fs = self.focus_guard.check()
         if not fs.focused:
             if self.input_state.has_active_inputs:
-                self.input_state.release_all(f"focus_blocked_{fs.foreground_exe}")
+                self._release(f"focus_blocked_{fs.foreground_exe}")
             if self._last_focus_state is not False:
                 self._last_focus_state = False
                 await ws.send_json(
@@ -363,23 +411,28 @@ class Gta6ViceTouchLiteApp:
                 )
             return
 
-        if mtype == "kd":
-            self.input_state.key_down(str(data.get("c", "")))
-        elif mtype == "ku":
-            self.input_state.key_up(str(data.get("c", "")))
-        elif mtype == "md":
-            self.input_state.mouse_down(str(data.get("b", "")))
-        elif mtype == "mu":
-            self.input_state.mouse_up(str(data.get("b", "")))
+        if mtype in ("kd", "ku", "md", "mu"):
+            code = data.get("c" if mtype[0] == "k" else "b")
+            if not isinstance(code, str) or code not in self._allowed_tokens:
+                return
+            handler = {"kd": self.input_state.key_down, "ku": self.input_state.key_up,
+                       "md": self.input_state.mouse_down, "mu": self.input_state.mouse_up}
+            handler[mtype](code)
         elif mtype == "mm":
-            self.input_state.mouse_delta(data.get("dx", 0), data.get("dy", 0))
+            dx, dy = data.get("dx", 0), data.get("dy", 0)
+            if all(type(v) in (int, float) and -100000 <= v <= 100000 for v in (dx, dy)):
+                self.input_state.mouse_delta(dx, dy)
         elif mtype == "wh":
-            self.input_state.wheel(data.get("d", 0))
+            if type(data.get("d")) is int:
+                self.input_state.wheel(data["d"])
         elif mtype == "ch":
             keys = data.get("k")
-            if isinstance(keys, list):
-                hold_ms = int(data.get("ms", 35))
-                asyncio.create_task(self.input_state.chord([str(k) for k in keys], hold_ms))
+            if (keys in (["Tab", "KeyQ"], ["Tab", "mouseMiddle"], ["AltLeft", "Enter"])
+                    and (self._chord is None or self._chord.done())):
+                self._chord = asyncio.create_task(self.input_state.chord(
+                    keys, allowed=lambda: self.active_ws is ws and not ws.closed
+                    and self.focus_guard.check().focused
+                ))
         elif mtype == "cap":
             self.input_state.click_center()
 
@@ -397,7 +450,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--capture-fps", type=int, default=60, help="gfxcapture max FPS (default: 60)")
     parser.add_argument("--bitrate", default="4M", help="NVENC bitrate (default: 4M)")
     parser.add_argument("--webrtc-port", type=int, default=8189, help="MediaMTX WebRTC ICE UDP/TCP port (default: 8189)")
-    parser.add_argument("--capture-mode", choices=["window", "monitor"], default="window")
+    parser.add_argument("--capture-mode", choices=["window"], default="window")
+    parser.add_argument("--compat-video", action="store_true", help="Use system-memory conversion for older GPUs")
     parser.add_argument("--pairing-code", default=None, help="Optional fixed 6-digit pairing code")
     parser.add_argument("--no-focus-guard", action="store_true", help="Disable foreground game window guard")
     parser.add_argument("--ffmpeg", default=None, help="Explicit FFmpeg binary path")
@@ -415,7 +469,7 @@ async def run_server_forever(args: argparse.Namespace) -> None:
         output_fps=args.fps,
         bitrate=args.bitrate,
         webrtc_media_port=args.webrtc_port,
-        capture_mode=args.capture_mode,
+        use_d3d11_direct=not args.compat_video,
     )
     app = Gta6ViceTouchLiteApp(
         force_simulate=args.simulate,
@@ -437,7 +491,9 @@ async def run_server_forever(args: argparse.Namespace) -> None:
     print(f"  推流参数   : {args.width}x{args.height} @ {args.fps}fps (采集上限 {args.capture_fps}fps) / {args.bitrate} NVENC P2 ULL")
     print(f"  WebRTC端口 : UDP/TCP {args.webrtc_port}  (HTTP/RTSP 仅绑定 127.0.0.1)")
     print("-" * 66)
-    print(f"  >>> 一次性配对码 (PIN):  {app.auth.pairing_code}  <<<")
+    if sys.stdout.isatty():
+        print(f"  本次配对码  {app.auth.pairing_code}")
+    print(f"  下一次配对请查看 {app.auth.code_file}，每次成功后自动更换。")
     print("  在华为 MatePad 浏览器打开以下地址并输入配对码：")
     for ip in app.ips:
         tag = " (Tailscale)" if ip.startswith("100.") else " (局域网)"

@@ -134,8 +134,9 @@ flowchart LR
 ## 五、安全与防误触设计
 
 1. **6 位一次性配对码（无 URL Token 泄露）**
-   * 服务启动随机生成 6 位数字配对码（带每分钟 8 次防爆破限流），平板打开页面手动输入配对，颁发 `HttpOnly; SameSite=Lax` Session Cookie；
-   * MediaMTX 的 RTSP(`8554`) 与 HTTP(`8889`) **仅监听 `127.0.0.1`**，所有 API、WebRTC WHEP 信令与 `/ws/input` 全部强制校验 Cookie，未配对设备无法偷看画面或控制电脑。
+   * 每次配对成功后自动更换配对码，旧设备的会话随即失效。最新配对码保存在 `runtime/pairing_code.txt`。
+   * 网页用 `HttpOnly`、`SameSite=Strict` 会话 Cookie 访问视频信令与键鼠通道。仅在可信局域网或加密组网上使用，避免将 HTTP 服务暴露到公网。
+   * RTSP 和 WebRTC 信令服务只监听本机。MoQ 已禁用。捕获游戏窗口失败时停止推流，不会自动切到桌面。
 2. **游戏窗口焦点保护（Focus Guard）**
    * Windows 注入前实时校验前台进程是否为 `larp.exe`；一旦切出游戏（例如弹回桌面或聊天窗口），**自动暂停按键注入并释放全部已按下按键**；
    * 平板顶栏会弹出黄色提醒，点击 **【切回 GTA6】** 即可远程置顶游戏窗口。
@@ -154,7 +155,7 @@ flowchart LR
   git clone https://github.com/yishu031031/GTA6_ViceTouch.git
   cd GTA6_ViceTouch
   ```
-* 放行 Windows 入站防火墙端口：**`TCP 8765`**（网页与键鼠）和 **`UDP/TCP 8189`**（WebRTC 媒体流）。
+* 在 Windows 防火墙中按网卡限制访问来源。仅允许受信任的 Wi-Fi 子网与 Tailscale 设备访问 Python 的 TCP 8765 和 MediaMTX 的 UDP/TCP 8189。
 
 ### 第 2 步：在游戏所在的交互式桌面（Session 1）启动服务
 > ⚠️ **重要**：请直接在本机桌面（或交互式桌面会话 Session 1）运行，切勿在无桌面的纯 SSH Session 0 中直接拉起，否则无法捕获窗口或注入输入。
@@ -163,9 +164,8 @@ flowchart LR
 ```bat
 start_windows.bat
 ```
-首次运行会自动准备 `bin\mediamtx.exe`，控制台将打印 **6 位配对码** 与直连地址：
+首次运行会自动准备 `bin\mediamtx.exe`。每次配对请在电脑上查看 `runtime/pairing_code.txt`。控制台直连地址示例如下。
 ```text
->>> 一次性配对码 (PIN):  955085  <<<
   -> http://192.168.x.x:8765 (局域网，推荐最低延迟)
   -> http://100.x.y.z:8765   (Tailscale 异地直连)
 ```
@@ -207,6 +207,14 @@ GTA6_ViceTouch (main)
 ```
 
 ---
+
+### 触控与延迟验证
+
+- 按住油门横滑可看向两侧。直接向上滑到出现“松手锁定”后抬指锁定油门。刹车、系统中断手势或切换布局都会取消待锁定操作。
+- 网页顶部的毫秒数为控制通道的往返时间。端到端延迟还包括游戏渲染、编码、网络、视频缓冲、解码和屏幕显示。
+- 默认将 D3D11 游戏窗口纹理交给 NVENC 编码。在不支持直接传输的设备上，可在启动命令中加 `--compat-video`。该模式仍然只采集游戏窗口。
+- 控制器断开约 10 秒后自动停流。退出配对时立即请求停流。再次连接时自动启动。
+- 在仓库根目录用 `python -m unittest discover -s tests` 运行服务端测试。安装开发依赖 `playwright-core` 后，可用 `node tests/controller.cjs` 在本机 Chrome 中模拟触控。测试使用模拟网络，不向游戏发送按键。若 Chrome 位于非默认路径，设置 `CHROME_PATH`。
 
 ## 八、常见问题排查
 

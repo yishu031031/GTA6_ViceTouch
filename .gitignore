@@ -11,6 +11,10 @@ build/
 dist/
 *.spec
 
+# TLS material created by old MediaMTX versions
+/auto.crt
+/auto.key
+
 # Runtime & binaries
 runtime/
 bin/

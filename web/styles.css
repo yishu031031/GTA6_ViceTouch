@@ -299,8 +299,7 @@ html, body {
   background: var(--glass);
   border: 1.5px solid var(--border);
   color: var(--text);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  /* Moving video stays on its own layer without per-button blur. */
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
 }
 
@@ -363,6 +362,13 @@ html, body {
   box-shadow: 0 0 20px rgba(255, 77, 141, 0.72);
 }
 
+.v-btn.lock-ready {
+  border-color: var(--accent-warn);
+  background: rgba(255, 176, 46, .24);
+}
+.v-btn.lock-ready .sub, .v-btn.locked .sub { font-size: 0; }
+.v-btn.lock-ready .sub::after { content: "松手锁定"; font-size: 11px; }
+.v-btn.locked .sub::after { content: "点击解锁"; font-size: 11px; }
 .v-btn.locked {
   border-color: var(--accent-warn);
   background: rgba(255, 176, 46, 0.34);
@@ -376,8 +382,7 @@ html, body {
   border-radius: 50%;
   background: rgba(11, 19, 32, 0.44);
   border: 2px solid rgba(255, 255, 255, 0.25);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  /* Moving video stays on its own layer without per-button blur. */
   display: flex;
   align-items: center;
   justify-content: center;

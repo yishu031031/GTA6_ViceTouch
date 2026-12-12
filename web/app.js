@@ -239,6 +239,8 @@
   let webrtcSid = "";
   let webrtcFps = 0;
   let webrtcRetryTimer = null;
+  let offerController = null;
+  let pendingStop = Promise.resolve();
   let wakeLock = null;
 
   // DOM
@@ -281,11 +283,14 @@
     pinDisplayEl.textContent = pinInput.padEnd(6, "_");
   }
 
+  let pairing = false;
   async function submitPairing() {
+    if (pairing) return;
     if (pinInput.length !== 6) {
       pairErrorEl.textContent = "请输入完整的 6 位配对码";
       return;
     }
+    pairing = true;
     pairErrorEl.textContent = "验证中…";
     try {
       const resp = await fetch("/api/auth/pair", {
@@ -306,6 +311,8 @@
       await bootAuthenticatedSession();
     } catch {
       pairErrorEl.textContent = "无法连接电脑端服务，请检查网络";
+    } finally {
+      pairing = false;
     }
   }
 
@@ -350,7 +357,7 @@
   }
 
   function pressToken(token) {
-    if (!token) return;
+    if (!token || !inputConnected) return;
     const prev = tokenRefCount.get(token) || 0;
     tokenRefCount.set(token, prev + 1);
     if (prev === 0) {
@@ -386,6 +393,8 @@
   }
 
   function sendMouseDelta(dx, dy) {
+    // Ignore stale look samples on a congested link. Never queue motion ahead of a key-up.
+    if (!inputConnected || !inputWs || inputWs.bufferedAmount > 2048) return;
     const s = Number(settings.sensitivity) || 1.6;
     const fx = dx * s;
     const fy = dy * s * (settings.invertY ? -1 : 1);
@@ -397,7 +406,12 @@
     });
   }
 
-  function releaseAllInputs(reason) {
+  function releaseAllInputs(reason, notify = true) {
+    lookPointers.clear();
+    lookPadEl.classList.remove("active");
+    document.querySelectorAll(".v-control,[data-quick-action],[data-drawer-key]").forEach(el => {
+      el.dispatchEvent(new Event("vt-reset"));
+    });
     tokenRefCount.clear();
     activeTokensUI.clear();
     lockedTokens.clear();
@@ -408,7 +422,7 @@
       el.style.transform = "translate(0px, 0px)";
     });
     renderActiveChips();
-    sendInput({ t: "ra", r: reason || "client_safety" });
+    if (notify) sendInput({ t: "ra", r: reason || "client_safety" });
   }
 
   function renderActiveChips() {
@@ -466,6 +480,7 @@
     inputWs = ws;
 
     ws.onopen = () => {
+      releaseAllInputs("reconnect", false);
       inputConnected = true;
       updateConnBadge();
     };
@@ -473,19 +488,16 @@
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.t === "pong") {
+        if (msg.t === "reset") {
+          releaseAllInputs("watchdog", false);
+        } else if (msg.t === "pong") {
           rttMs = Math.max(0, Math.round(performance.now() - msg.ts));
           updateConnBadge();
         } else if (msg.t === "hello") {
           updateFocusBanner(msg.focus);
         } else if (msg.t === "focus") {
           updateFocusBanner(msg);
-          if (!msg.focused) {
-            tokenRefCount.clear();
-            activeTokensUI.clear();
-            lockedTokens.clear();
-            renderActiveChips();
-          }
+          if (!msg.focused) releaseAllInputs("focus", false);
         } else if (msg.t === "replaced") {
           showToast(msg.reason || "控制权已被另一设备接管");
         }
@@ -495,14 +507,33 @@
     ws.onclose = (ev) => {
       inputConnected = false;
       rttMs = null;
-      tokenRefCount.clear();
-      activeTokensUI.clear();
-      lockedTokens.clear();
-      renderActiveChips();
+      releaseAllInputs("disconnected", false);
       updateConnBadge();
+      if (ev.code === 4003) {
+        authenticated = false;
+        pinInput = "";
+        renderPin();
+        closeWebRtc(false);
+        pairGateEl.classList.remove("hidden");
+        return;
+      }
       if (ev.code === 4001) return; // Explicitly replaced
       if (authenticated) {
-        wsReconnectTimer = setTimeout(connectInputWs, 1200);
+        wsReconnectTimer = setTimeout(async () => {
+          if (!authenticated || ws !== inputWs) return;
+          try {
+            const status = await (await fetch("/api/auth/status", {cache: "no-store"})).json();
+            if (!status.authenticated) {
+              authenticated = false;
+              closeWebRtc(false);
+              pinInput = "";
+              renderPin();
+              pairGateEl.classList.remove("hidden");
+              return;
+            }
+          } catch {}
+          if (ws === inputWs) connectInputWs();
+        }, 850);
       }
     };
 
@@ -516,6 +547,8 @@
   // -------------------------------------------------------------------------
   function closeWebRtc(stopServerPipeline) {
     clearTimeout(webrtcRetryTimer);
+    if (offerController) offerController.abort();
+    offerController = null;
     if (webrtcPc) {
       try { webrtcPc.close(); } catch {}
       webrtcPc = null;
@@ -528,13 +561,17 @@
       fetch(`/api/webrtc/whep?sid=${encodeURIComponent(sid)}`, { method: "DELETE" }).catch(() => {});
     }
     if (stopServerPipeline) {
-      fetch("/api/media/stop", { method: "POST" }).catch(() => {});
+      pendingStop = fetch("/api/media/stop", { method: "POST" }).catch(() => {});
     }
   }
 
   async function startWebRtc() {
     closeWebRtc(false);
     if (!authenticated || !settings.videoEnabled) return;
+    const attempt = new AbortController();
+    offerController = attempt;
+    await pendingStop;
+    if (attempt.signal.aborted) return;
 
     placeholderEl.classList.remove("hidden");
     placeholderBadge.textContent = "WebRTC 连接中";
@@ -547,6 +584,12 @@
       pc.addTransceiver("video", { direction: "recvonly" });
 
       pc.ontrack = (ev) => {
+        if (pc !== webrtcPc) return;
+        // Prefer the smallest supported decoder buffer. Browsers still handle network jitter.
+        try {
+          if ("jitterBufferTarget" in ev.receiver) ev.receiver.jitterBufferTarget = 0;
+          else if ("playoutDelayHint" in ev.receiver) ev.receiver.playoutDelayHint = 0;
+        } catch {}
         if (ev.streams && ev.streams[0]) {
           videoEl.srcObject = ev.streams[0];
         } else {
@@ -560,6 +603,7 @@
       pc.onconnectionstatechange = () => {
         if (pc !== webrtcPc) return;
         if (pc.connectionState === "connected") {
+          clearTimeout(webrtcRetryTimer);
           placeholderEl.classList.add("hidden");
           showToast("WebRTC 画面已接通");
         } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
@@ -568,6 +612,7 @@
             placeholderEl.classList.remove("hidden");
             placeholderBadge.textContent = "画面重连中";
             placeholderTitle.textContent = "WebRTC 连接波动，正在自动恢复…";
+            clearTimeout(webrtcRetryTimer);
             webrtcRetryTimer = setTimeout(startWebRtc, 1800);
           }
         }
@@ -592,8 +637,10 @@
         method: "POST",
         headers: { "Content-Type": "application/sdp" },
         body: pc.localDescription.sdp,
+        signal: attempt.signal,
       });
 
+      if (attempt.signal.aborted || pc !== webrtcPc) return;
       if (resp.status === 401) {
         authenticated = false;
         pairGateEl.classList.remove("hidden");
@@ -611,8 +658,10 @@
 
       webrtcSid = resp.headers.get("X-WHEP-Session") || "";
       const answerSdp = await resp.text();
+      if (pc !== webrtcPc) return;
       await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
     } catch (err) {
+      if (attempt.signal.aborted) return;
       placeholderBadge.textContent = "WebRTC 协商失败";
       placeholderTitle.textContent = "视频连接失败";
       placeholderDesc.textContent = String(err);
@@ -655,7 +704,9 @@
     lookPadEl.classList.add("active");
   });
 
-  lookPadEl.addEventListener("pointermove", (e) => {
+  const motionEvent = window.isSecureContext && "onpointerrawupdate" in window
+    ? "pointerrawupdate" : "pointermove";
+  lookPadEl.addEventListener(motionEvent, (e) => {
     const prev = lookPointers.get(e.pointerId);
     if (!prev) return;
     e.preventDefault();
@@ -673,12 +724,14 @@
   }
   lookPadEl.addEventListener("pointerup", endLook);
   lookPadEl.addEventListener("pointercancel", endLook);
+  lookPadEl.addEventListener("lostpointercapture", endLook);
 
   // -------------------------------------------------------------------------
   // Controls Rendering (Auto-Sprint Stick, Throttle Drag+Cruise Lock, etc.)
   // -------------------------------------------------------------------------
   function createButtonElement(ctrl) {
     const el = document.createElement("div");
+    el.dataset.control = ctrl.id;
     el.className = `v-control v-btn ${ctrl.cls || ""}`;
     el.innerHTML = `<span class="lbl">${ctrl.label}</span>${ctrl.sub ? `<span class="sub">${ctrl.sub}</span>` : ""}`;
     el.style.left = `${ctrl.x}%`;
@@ -707,7 +760,20 @@
     }
 
     const pointers = new Map();
-    let lastTapTime = 0;
+    let lastTapTime = -Infinity;
+    el.addEventListener("vt-reset", () => {
+      pointers.clear();
+      lastTapTime = -Infinity;
+      el.classList.remove("locked", "active", "lock-ready");
+    });
+    if (ctrl.swipeUpLock) {
+      el.addEventListener("vt-brake", () => {
+        if (pointers.size) releaseToken(ctrl.token);
+        pointers.clear();
+        unlockToken(ctrl.token);
+        el.classList.remove("locked", "active", "lock-ready");
+      });
+    }
 
     el.addEventListener("pointerdown", (e) => {
       e.preventDefault();
@@ -715,9 +781,10 @@
       el.setPointerCapture(e.pointerId);
 
       // Braking immediately unlocks cruise control on throttle
-      if (ctrl.unlocksToken && lockedTokens.has(ctrl.unlocksToken)) {
-        unlockToken(ctrl.unlocksToken);
+      if (ctrl.unlocksToken) {
+        controlsLayerEl.querySelector('[data-control="veh_throttle"]')?.dispatchEvent(new Event("vt-brake"));
       }
+      if (ctrl.swipeUpLock && (tokenRefCount.has("KeyS") || pointers.size)) return;
 
       // Tapping an already-locked button unlocks it
       if (lockedTokens.has(ctrl.token)) {
@@ -744,7 +811,7 @@
       }
     });
 
-    el.addEventListener("pointermove", (e) => {
+    el.addEventListener(motionEvent, (e) => {
       const st = pointers.get(e.pointerId);
       if (!st) return;
       e.preventDefault();
@@ -753,15 +820,17 @@
       st.x = e.clientX;
       st.y = e.clientY;
 
-      // Driving throttle swipe-up cruise lock (pull upward >= 58px without big sideways drag)
-      if (ctrl.swipeUpLock && !st.lockArmed) {
-        const totalUp = st.startY - e.clientY;
-        const totalSide = Math.abs(e.clientX - st.startX);
-        if (totalUp >= 58 && totalSide < 45) {
-          st.lockArmed = true;
-          el.classList.add("locked");
-          showToast("油门定速巡航已锁定（点油门或踩刹车解除）");
-        }
+      // A short, nearly vertical swipe arms cruise. Only a real lift commits it.
+      if (ctrl.swipeUpLock) {
+        const up = st.startY - e.clientY;
+        const side = Math.abs(e.clientX - st.startX);
+        st.lookOnly = st.lookOnly || side > 24 || up < -10;
+        // Reserve only an upward stroke on the throttle for cruise. A pan starts
+        // immediately on sideways movement. The free look area is unaffected.
+        const vertical = !st.lookOnly && up > 0 && side <= Math.max(3, up * 0.36);
+        st.lockArmed = vertical && up >= (st.lockArmed ? 46 : 64);
+        el.classList.toggle("lock-ready", st.lockArmed);
+        if (vertical) return;
       }
 
       if (ctrl.dragLook || ctrl.kind === "drag") {
@@ -774,7 +843,10 @@
       if (!st) return;
       pointers.delete(e.pointerId);
       if (pointers.size === 0) {
-        if (st.lockArmed && (ctrl.toggleLock || ctrl.swipeUpLock)) {
+        el.classList.remove("lock-ready");
+        if (e.type !== "pointerup") lastTapTime = -Infinity;
+        if (e.type === "pointerup" && st.lockArmed && (ctrl.toggleLock || ctrl.swipeUpLock)) {
+          if (ctrl.swipeUpLock) showToast("已锁油门，点油门或刹车解除");
           lockedTokens.set(ctrl.token, el);
           el.classList.add("locked");
         } else {
@@ -786,11 +858,13 @@
 
     el.addEventListener("pointerup", endPtr);
     el.addEventListener("pointercancel", endPtr);
+    el.addEventListener("lostpointercapture", endPtr);
     return el;
   }
 
   function createStickElement(ctrl) {
     const el = document.createElement("div");
+    el.dataset.control = ctrl.id;
     el.className = `v-control v-stick ${ctrl.horizOnly ? "horiz-only" : ""}`;
     el.innerHTML = `
       <div class="stick-ring"></div>
@@ -811,7 +885,16 @@
     let centerX = 0;
     let centerY = 0;
     let maxRadius = 50;
-    const deadzone = 0.22;
+    // Hysteresis keeps small steering corrections from chattering at the center.
+    const deadzone = ctrl.horizOnly ? 0.15 : 0.20;
+    const threshold = key => heldDirs.has(key) ? deadzone * 0.67 : deadzone;
+    el.addEventListener("vt-reset", () => {
+      activePid = null;
+      heldDirs.clear();
+      sprinting = false;
+      el.classList.remove("active", "sprinting");
+      knob.style.transform = "translate(0px, 0px)";
+    });
 
     function setAutoSprint(nextSprint) {
       if (!ctrl.autoSprintToken || nextSprint === sprinting) return;
@@ -823,11 +906,11 @@
 
     function syncDirections(nx, ny, mag) {
       const next = new Set();
-      if (ctrl.keys.left && nx < -deadzone) next.add(ctrl.keys.left);
-      if (ctrl.keys.right && nx > deadzone) next.add(ctrl.keys.right);
+      if (ctrl.keys.left && nx < -threshold(ctrl.keys.left)) next.add(ctrl.keys.left);
+      if (ctrl.keys.right && nx > threshold(ctrl.keys.right)) next.add(ctrl.keys.right);
       if (!ctrl.horizOnly) {
-        if (ctrl.keys.up && ny < -deadzone) next.add(ctrl.keys.up);
-        if (ctrl.keys.down && ny > deadzone) next.add(ctrl.keys.down);
+        if (ctrl.keys.up && ny < -threshold(ctrl.keys.up)) next.add(ctrl.keys.up);
+        if (ctrl.keys.down && ny > threshold(ctrl.keys.down)) next.add(ctrl.keys.down);
       }
 
       for (const k of heldDirs) {
@@ -844,7 +927,8 @@
       }
 
       // Outer-ring auto-sprint with hysteresis (engage > 0.84, disengage < 0.72)
-      if (ctrl.autoSprintToken && settings.autoSprint && !ctrl.horizOnly) {
+      if (ctrl.autoSprintToken && settings.autoSprint && !ctrl.horizOnly &&
+          !tokenRefCount.has(resolveToken("onFoot:walk", 0, "KeyG"))) {
         if (!sprinting && mag >= 0.84 && ny < -0.25) {
           setAutoSprint(true);
         } else if (sprinting && (mag < 0.72 || ny >= -0.1)) {
@@ -882,7 +966,7 @@
       updateStick(e.clientX, e.clientY);
     });
 
-    el.addEventListener("pointermove", (e) => {
+    el.addEventListener(motionEvent, (e) => {
       if (e.pointerId !== activePid) return;
       e.preventDefault();
       updateStick(e.clientX, e.clientY);
@@ -898,6 +982,7 @@
     };
     el.addEventListener("pointerup", resetStick);
     el.addEventListener("pointercancel", resetStick);
+    el.addEventListener("lostpointercapture", resetStick);
 
     return el;
   }
@@ -928,35 +1013,30 @@
     btn.addEventListener("click", () => switchMode(btn.dataset.mode));
   });
 
-  document.querySelectorAll("#topBar [data-quick-action]").forEach((btn) => {
+  document.querySelectorAll("[data-quick-action],[data-drawer-key]").forEach(btn => {
     const ref = btn.dataset.quickAction;
-    const fallbacks = { "common:map": "KeyM", "common:phone": "KeyT", "common:pause": "Escape" };
-    btn.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      btn.classList.add("pressed");
-      pressToken(resolveToken(ref, 0, fallbacks[ref]));
-    });
-    const up = () => {
-      btn.classList.remove("pressed");
-      releaseToken(resolveToken(ref, 0, fallbacks[ref]));
+    const defaults = { "common:map": "KeyM", "common:phone": "KeyT", "common:pause": "Escape" };
+    const key = () => btn.dataset.drawerKey || resolveToken(ref, 0, defaults[ref]);
+    let pid = null;
+    const reset = () => {
+      pid = null;
+      btn.classList.remove("pressed", "active");
     };
-    btn.addEventListener("pointerup", up);
-    btn.addEventListener("pointercancel", up);
-  });
-
-  document.querySelectorAll("[data-drawer-key]").forEach((btn) => {
-    const key = btn.dataset.drawerKey;
-    btn.addEventListener("pointerdown", (e) => {
+    btn.addEventListener("vt-reset", reset);
+    btn.addEventListener("pointerdown", e => {
+      if (pid !== null) return;
       e.preventDefault();
-      btn.classList.add("active");
-      pressToken(key);
+      pid = e.pointerId;
+      btn.setPointerCapture(pid);
+      btn.classList.add(ref ? "pressed" : "active");
+      pressToken(key());
     });
-    const up = () => {
-      btn.classList.remove("active");
-      releaseToken(key);
+    const end = e => {
+      if (pid !== e.pointerId) return;
+      releaseToken(key());
+      reset();
     };
-    btn.addEventListener("pointerup", up);
-    btn.addEventListener("pointercancel", up);
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) btn.addEventListener(name, end);
   });
 
   document.querySelectorAll("[data-drawer-chord]").forEach((btn) => {
@@ -988,7 +1068,7 @@
 
   const triggerCapture = () => {
     sendInput({ t: "cap" });
-    showToast("已单击游戏窗口中心捕获鼠标");
+    showToast("已请求捕获鼠标，请保持 GTA6 在前台");
   };
   document.getElementById("btnCaptureMouse").addEventListener("click", triggerCapture);
   document.getElementById("btnDrawerCapture").addEventListener("click", triggerCapture);
@@ -1139,9 +1219,14 @@
     if (document.hidden) releaseAllInputs("page_hidden");
     else requestWakeLock();
   });
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("pagehide", () => {
     releaseAllInputs("page_unload");
     closeWebRtc(false);
+  });
+  window.addEventListener("pageshow", e => {
+    if (!e.persisted || !authenticated) return;
+    if (!inputWs || inputWs.readyState > WebSocket.OPEN) connectInputWs();
+    if (settings.videoEnabled && !webrtcPc) startWebRtc();
   });
   window.addEventListener("contextmenu", (e) => e.preventDefault());
 

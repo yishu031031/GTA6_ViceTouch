@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -72,8 +73,8 @@ class MediaPipelineConfig:
     webrtc_http_port: int = 8889
     webrtc_media_port: int = 8189
     stream_path: str = "gta6"
-    capture_mode: str = "window"  # "window" (gfxcapture window_exe) or "monitor"
-    use_d3d11_direct: bool = False  # hwdownload->nv12 is safest; direct d3d11 optional
+    idle_timeout: float = 10.0
+    use_d3d11_direct: bool = True
 
 
 class MediaPipelineManager:
@@ -105,6 +106,7 @@ class MediaPipelineManager:
         self._monitor_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._whep_resources: Dict[str, str] = {}
+        self._epoch = 0
 
     @property
     def mediamtx_config_path(self) -> Path:
@@ -123,6 +125,7 @@ rtsp: yes
 rtspAddress: 127.0.0.1:{self.config.rtsp_port}
 rtspTransports: [tcp]
 
+moq: no
 rtmp: no
 hls: no
 srt: no
@@ -135,6 +138,7 @@ webrtcAddress: 127.0.0.1:{self.config.webrtc_http_port}
 webrtcAllowOrigins: ['*']
 webrtcLocalUDPAddress: :{self.config.webrtc_media_port}
 webrtcLocalTCPAddress: :{self.config.webrtc_media_port}
+webrtcIPsFromInterfaces: no
 webrtcAdditionalHosts:
 {hosts_yaml}
 
@@ -145,76 +149,33 @@ paths:
         self.mediamtx_config_path.write_text(yml, encoding="utf-8")
         return self.mediamtx_config_path
 
-    def build_ffmpeg_command(self, capture_mode: Optional[str] = None) -> List[str]:
-        """Build exact FFmpeg 9.0.2 gfxcapture + h264_nvenc low-latency RTSP push command."""
-        mode = capture_mode or self.config.capture_mode
+    def build_ffmpeg_command(self, capture_mode: str = "window") -> List[str]:
+        """Window only. Keep D3D11 textures on the GPU through NVENC."""
+        if capture_mode != "window":
+            raise ValueError("Only the game window may be captured")
         cfg = self.config
-        exe_pattern = cfg.target_exe.replace(".", r"\.")
-        if mode == "monitor":
-            gfx = (
-                f"gfxcapture=monitor_idx=0:max_framerate={cfg.capture_max_fps}"
-                f":width={cfg.width}:height={cfg.height}"
-                f":resize_mode=scale_aspect:scale_mode=bilinear"
-                f":capture_cursor=true:display_border=false"
-            )
-        else:
-            gfx = (
-                f"gfxcapture=window_exe=(?i)^{exe_pattern}$:max_framerate={cfg.capture_max_fps}"
-                f":width={cfg.width}:height={cfg.height}"
-                f":resize_mode=scale_aspect:scale_mode=bilinear"
-                f":capture_cursor=true:display_border=false"
-            )
-
-        if cfg.use_d3d11_direct:
-            vf = f"{gfx}"
-            pix_args: List[str] = []
-        else:
-            vf = f"{gfx},hwdownload,format=bgra,format=nv12"
-            pix_args = ["-pix_fmt", "yuv420p"]
-
-        rtsp_url = f"rtsp://127.0.0.1:{cfg.rtsp_port}/{cfg.stream_path}"
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+\.exe", cfg.target_exe):
+            raise ValueError("Expected an executable name")
+        gfx = (
+            f"gfxcapture=window_exe=(?i)^{cfg.target_exe[:-4]}[.]exe$"
+            f":max_framerate={cfg.capture_max_fps}:width={cfg.width}:height={cfg.height}"
+            ":resize_mode=scale_aspect:scale_mode=bilinear:capture_cursor=false:display_border=false"
+        )
+        # Escape the literal dot through both FFmpeg parsing layers.
+        gfx = gfx.replace("[.]", r"\\.")
+        if not cfg.use_d3d11_direct:
+            gfx += ",hwdownload,format=bgra,format=nv12"
+        # Two frames of VBV, instead of the previous half-second reservoir.
         return [
-            self.ffmpeg_bin or "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-f",
-            "lavfi",
-            "-i",
-            vf,
-            "-r",
-            str(cfg.output_fps),
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            cfg.preset,
-            "-tune",
-            cfg.tune,
-            "-rc",
-            "cbr",
-            "-b:v",
-            cfg.bitrate,
-            "-maxrate",
-            cfg.bitrate,
-            "-bufsize",
-            "2M",
-            "-bf",
-            "0",
-            "-g",
-            str(cfg.gop),
-            "-zerolatency",
-            "1",
-            "-forced-idr",
-            "1",
-            "-profile:v",
-            "baseline",
-            *pix_args,
-            "-an",
-            "-f",
-            "rtsp",
-            "-rtsp_transport",
-            "tcp",
-            rtsp_url,
+            self.ffmpeg_bin or "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
+            "-filter_complex", gfx + "[game]", "-map", "[game]", "-an",
+            "-r", str(cfg.output_fps), "-fps_mode", "cfr",
+            "-c:v", "h264_nvenc", "-preset", cfg.preset, "-tune", cfg.tune,
+            "-rc", "cbr", "-b:v", cfg.bitrate, "-maxrate", cfg.bitrate, "-bufsize", "267k",
+            "-bf", "0", "-g", str(cfg.gop), "-zerolatency", "1", "-rc-lookahead", "0",
+            "-forced-idr", "1", "-profile:v", "baseline", "-flush_packets", "1",
+            "-f", "rtsp", "-rtsp_transport", "tcp",
+            f"rtsp://127.0.0.1:{cfg.rtsp_port}/{cfg.stream_path}",
         ]
 
     def _port_open(self, port: int) -> bool:
@@ -226,8 +187,10 @@ paths:
 
     def start(self) -> Tuple[bool, str]:
         with self._lock:
-            if self._active:
+            if self._active and self._mtx_proc and self._mtx_proc.poll() is None:
                 return True, "already_running"
+            if self._active:
+                self._terminate_unlocked()
             if self.force_simulate:
                 self._active = True
                 self._last_error = ""
@@ -240,16 +203,16 @@ paths:
                 return False, self._last_error
 
             cfg_path = self.write_mediamtx_config()
-            self._stop_event.clear()
+            self._stop_event = threading.Event()
+            self._epoch += 1
 
             # 1. Launch MediaMTX bound strictly to 127.0.0.1 for HTTP/RTSP
-            mtx_log = open(self.runtime_dir / "mediamtx.log", "wb")
-            self._mtx_proc = subprocess.Popen(
-                [self.mediamtx_bin, str(cfg_path)],
-                stdout=mtx_log,
-                stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            with open(self.runtime_dir / "mediamtx.log", "wb") as mtx_log:
+                self._mtx_proc = subprocess.Popen(
+                    [self.mediamtx_bin, str(cfg_path)],
+                    stdout=mtx_log, stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             # Wait up to 3s for RTSP + WebRTC HTTP ports to listen
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline:
@@ -261,7 +224,11 @@ paths:
                     self.config.webrtc_http_port
                 ):
                     break
-                time.sleep(0.1)
+                time.sleep(0.05)
+            else:
+                self._last_error = "MediaMTX 未能在 3 秒内就绪"
+                self._terminate_unlocked()
+                return False, self._last_error
 
             # 2. Launch FFmpeg gfxcapture -> h264_nvenc publisher
             ok, msg = self._start_ffmpeg_unlocked()
@@ -273,45 +240,35 @@ paths:
             self._active = True
             self._last_error = ""
             self._monitor_thread = threading.Thread(
-                target=self._watchdog_loop, name="media-watchdog", daemon=True
+                target=self._watchdog_loop, args=(self._stop_event,), name="media-watchdog", daemon=True
             )
             self._monitor_thread.start()
             return True, "started"
 
     def _start_ffmpeg_unlocked(self) -> Tuple[bool, str]:
-        ff_log = open(self.runtime_dir / "ffmpeg.log", "wb")
-        cmd = self.build_ffmpeg_command(self.config.capture_mode)
-        logger.info("Starting FFmpeg NVENC pipeline: %s", " ".join(cmd))
-        self._ff_proc = subprocess.Popen(
-            cmd,
-            stdout=ff_log,
-            stderr=subprocess.STDOUT,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        time.sleep(0.8)
-        if self._ff_proc.poll() is not None and self.config.capture_mode == "window":
-            # If LarpCity window isn't open yet, gracefully fall back to monitor capture
-            logger.warning("gfxcapture window mode exited; trying monitor fallback")
-            cmd_mon = self.build_ffmpeg_command("monitor")
+        cmd = self.build_ffmpeg_command()
+        logger.info("Starting game-window capture; direct D3D11=%s", self.config.use_d3d11_direct)
+        with open(self.runtime_dir / "ffmpeg.log", "ab") as ff_log:
             self._ff_proc = subprocess.Popen(
-                cmd_mon,
-                stdout=ff_log,
-                stderr=subprocess.STDOUT,
+                cmd, stdin=subprocess.DEVNULL, stdout=ff_log, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            time.sleep(0.6)
-            if self._ff_proc.poll() is not None:
-                return False, "FFmpeg gfxcapture/NVENC 启动失败，请查看 runtime/ffmpeg.log"
-        return True, "ffmpeg_running"
+        # WHEP readiness is checked by the offer retry loop, not a fixed startup sleep.
+        try:
+            self._ff_proc.wait(timeout=0.15)
+        except subprocess.TimeoutExpired:
+            return True, "ffmpeg_running"
+        return False, "无法采集游戏窗口，请确认 LarpCity 正在运行。已禁止整屏回退。"
 
-    def _watchdog_loop(self) -> None:
-        while not self._stop_event.wait(2.0):
+    def _watchdog_loop(self, stop: threading.Event) -> None:
+        while not stop.wait(1.0):
             with self._lock:
-                if not self._active:
+                if stop.is_set() or not self._active:
                     return
-                if self._ff_proc is not None and self._ff_proc.poll() is not None:
-                    logger.warning("FFmpeg publisher exited; restarting...")
-                    self._start_ffmpeg_unlocked()
+                if any(proc is None or proc.poll() is not None for proc in (self._mtx_proc, self._ff_proc)):
+                    self._last_error = "游戏窗口或视频进程已退出，等待平板重新连接"
+                    self._terminate_unlocked()
+                    return
 
     def stop(self) -> None:
         with self._lock:
@@ -320,6 +277,8 @@ paths:
     def _terminate_unlocked(self) -> None:
         self._active = False
         self._stop_event.set()
+        self._epoch += 1
+        self._whep_resources.clear()
         for proc_attr in ("_ff_proc", "_mtx_proc"):
             proc = getattr(self, proc_attr)
             if proc is not None:
@@ -361,10 +320,14 @@ paths:
         if not ok:
             return 503, msg.encode("utf-8"), {}
 
+        epoch = self._epoch
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         url = f"http://127.0.0.1:{self.config.webrtc_http_port}/{self.config.stream_path}/whep"
         # Retry briefly in case FFmpeg just pushed its first IDR keyframe
         last_err = b"MediaMTX WHEP not ready"
-        for attempt in range(6):
+        for attempt in range(9):
+            if epoch != self._epoch or not self._active:
+                return 503, b"Stream stopped", {}
             req = urllib.request.Request(
                 url,
                 data=sdp_offer,
@@ -372,8 +335,10 @@ paths:
                 headers={"Content-Type": "application/sdp"},
             )
             try:
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                with opener.open(req, timeout=5.0) as resp:
                     answer = resp.read()
+                    if epoch != self._epoch:
+                        return 503, b"Stream stopped", {}
                     loc = resp.headers.get("Location", "")
                     out_headers: Dict[str, str] = {}
                     if loc:
@@ -383,8 +348,8 @@ paths:
                     return resp.status, answer, out_headers
             except urllib.error.HTTPError as err:
                 last_err = err.read() or str(err).encode("utf-8")
-                if err.code in (404, 503) and attempt < 5:
-                    time.sleep(0.45)
+                if err.code in (404, 503) and attempt < 8:
+                    time.sleep(min(0.1 + attempt * 0.05, 0.4))
                     continue
                 return err.code, last_err, {}
             except Exception as exc:
@@ -401,13 +366,13 @@ paths:
         loc = self._whep_resources.pop(session_id, "")
         if not loc:
             return 200, b""
-        if loc.startswith("/"):
-            url = f"http://127.0.0.1:{self.config.webrtc_http_port}{loc}"
-        else:
-            url = loc
+        # Never forward a session deletion to a different host.
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id):
+            return 400, b"Invalid resource"
+        url = f"http://127.0.0.1:{self.config.webrtc_http_port}/{self.config.stream_path}/whep/{session_id}"
         req = urllib.request.Request(url, method="DELETE")
         try:
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3.0) as resp:
                 return resp.status, resp.read()
         except Exception:
             return 200, b""

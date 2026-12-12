@@ -10,7 +10,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Dict, List, Optional, Set, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Set, Tuple
 
 from .keymap import KEY_MAP, MOUSE_BUTTONS, KeySpec
 
@@ -309,11 +309,21 @@ class Win32SendInputBackend(InputBackend):
                 dwExtraInfo=0,
             ),
         )
-        self._dispatch(move_inp)
-        time.sleep(0.015)
-        self.send_mouse_button("mouseLeft", True)
-        time.sleep(0.025)
-        return self.send_mouse_button("mouseLeft", False)
+        # Send the entire click in one call; never sleep on the input event loop.
+        from ctypes import wintypes as wt
+        self._user32.WindowFromPoint.argtypes = (wt.POINT,)
+        self._user32.WindowFromPoint.restype = wt.HWND
+        center = wt.POINT(self._user32.GetSystemMetrics(0) // 2, self._user32.GetSystemMetrics(1) // 2)
+        if self._user32.WindowFromPoint(center) != self._user32.GetForegroundWindow():
+            return False
+        inputs = (INPUT * 3)(
+            move_inp, INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTDOWN)),
+            INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=MOUSEEVENTF_LEFTUP))
+        )
+        count = self._user32.SendInput(3, inputs, ctypes.sizeof(INPUT))
+        if count == 2:
+            self.send_mouse_button("mouseLeft", False)
+        return count == 3
 
 
 def create_default_backend(force_simulate: bool = False) -> InputBackend:
@@ -331,6 +341,7 @@ class InputStateManager:
         self.pressed_mouse: Set[str] = set()
         self.total_events: int = 0
         self.last_activity_ts: float = time.monotonic()
+        self._generation = 0
 
     @property
     def has_active_inputs(self) -> bool:
@@ -357,8 +368,10 @@ class InputStateManager:
         self._touch()
         if code not in self.pressed_keys:
             return True
+        if not self.backend.send_key(code, False):
+            return False
         self.pressed_keys.discard(code)
-        return self.backend.send_key(code, False)
+        return True
 
     def mouse_down(self, button: str) -> bool:
         if button not in MOUSE_BUTTONS:
@@ -377,8 +390,10 @@ class InputStateManager:
         self._touch()
         if button not in self.pressed_mouse:
             return True
+        if not self.backend.send_mouse_button(button, False):
+            return False
         self.pressed_mouse.discard(button)
-        return self.backend.send_mouse_button(button, False)
+        return True
 
     def token_down(self, token: str) -> bool:
         if token in MOUSE_BUTTONS:
@@ -408,54 +423,52 @@ class InputStateManager:
         self._touch()
         return self.backend.send_wheel(steps)
 
-    async def chord(self, tokens: List[str], hold_ms: int = 35) -> bool:
-        """Press modifier/prefix tokens in order, tap final token, release prefix tokens."""
-        if not tokens:
+    async def chord(self, tokens: List[str], hold_ms: int = 35,
+                    allowed: Callable[[], bool] = lambda: True) -> bool:
+        """Only release tokens acquired by this chord in this input generation."""
+        gen = self._generation
+        held: List[str] = []
+        if not tokens or not all(t in KEY_MAP or t in MOUSE_BUTTONS for t in tokens):
             return False
-        hold_sec = max(0.01, min(0.25, hold_ms / 1000.0))
-        prefix = tokens[:-1]
-        trigger = tokens[-1]
-
-        newly_held_prefix: List[str] = []
-        for tok in prefix:
-            was_held = tok in self.pressed_keys or tok in self.pressed_mouse
-            if not self.token_down(tok):
-                return False
-            if not was_held:
-                newly_held_prefix.append(tok)
-
-        if prefix:
-            await asyncio.sleep(0.018)
-
-        self.token_down(trigger)
-        await asyncio.sleep(hold_sec)
-        self.token_up(trigger)
-
-        if newly_held_prefix:
-            await asyncio.sleep(0.015)
-            for tok in reversed(newly_held_prefix):
-                self.token_up(tok)
-        return True
+        try:
+            for index, tok in enumerate(tokens):
+                if gen != self._generation or not allowed():
+                    return False
+                if tok not in self.pressed_keys and tok not in self.pressed_mouse:
+                    if not self.token_down(tok):
+                        return False
+                    held.append(tok)
+                if index < len(tokens) - 1:
+                    await asyncio.sleep(0.018)
+            await asyncio.sleep(max(0.01, min(0.25, hold_ms / 1000.0)))
+            return gen == self._generation
+        finally:
+            if gen == self._generation:
+                for tok in reversed(held):
+                    self.token_up(tok)
 
     def click_center(self) -> bool:
         self._touch()
         return self.backend.click_screen_center()
 
     def release_all(self, reason: str = "manual") -> Dict[str, List[str]]:
-        released_keys = sorted(self.pressed_keys)
-        released_mouse = sorted(self.pressed_mouse)
-        for code in released_keys:
+        self._generation += 1
+        released_keys = []
+        released_mouse = []
+        for code in sorted(self.pressed_keys):
             try:
-                self.backend.send_key(code, False)
+                if self.backend.send_key(code, False):
+                    self.pressed_keys.discard(code)
+                    released_keys.append(code)
             except Exception as exc:
                 logger.warning("Failed releasing key %s: %s", code, exc)
-        for btn in released_mouse:
+        for btn in sorted(self.pressed_mouse):
             try:
-                self.backend.send_mouse_button(btn, False)
+                if self.backend.send_mouse_button(btn, False):
+                    self.pressed_mouse.discard(btn)
+                    released_mouse.append(btn)
             except Exception as exc:
                 logger.warning("Failed releasing mouse %s: %s", btn, exc)
-        self.pressed_keys.clear()
-        self.pressed_mouse.clear()
         if released_keys or released_mouse:
             logger.info(
                 "Safety release (%s): keys=%s mouse=%s",

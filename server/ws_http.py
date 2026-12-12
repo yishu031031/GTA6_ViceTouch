@@ -111,7 +111,7 @@ class WebSocketConnection:
         except Exception:
             pass
 
-    async def recv(self, max_size: int = 1 * 1024 * 1024) -> Optional[Tuple[int, bytes]]:
+    async def recv(self, max_size: int = 8192) -> Optional[Tuple[int, bytes]]:
         """Read next complete text/binary message; returns None on close."""
         frag_opcode: Optional[int] = None
         frag_chunks = bytearray()
@@ -128,6 +128,9 @@ class WebSocketConnection:
             opcode = b0 & 0x0F
             masked = (b1 & 0x80) != 0
             length = b1 & 0x7F
+            if not masked or b0 & 0x70 or (opcode >= 8 and (not fin or length > 125)):
+                await self.close(1002, "Invalid frame")
+                return None
 
             try:
                 if length == 126:
@@ -320,7 +323,11 @@ class AsyncWsHttpServer:
         parts = lines[0].split(" ")
         method = parts[0].upper()
         target = parts[1]
-        parsed = urlsplit(target)
+        try:
+            parsed = urlsplit(target)
+        except ValueError:
+            await self._write_http(writer, HttpResponse(400, "Bad Request"))
+            return
         path = parsed.path or "/"
         query = parsed.query
 
@@ -336,13 +343,18 @@ class AsyncWsHttpServer:
                     headers[lk] = val
 
         upgrade = headers.get("upgrade", "").lower()
+        if method in ("POST", "DELETE") or upgrade == "websocket":
+            origin = headers.get("origin")
+            if origin is not None and origin != "http://" + headers.get("host", ""):
+                await self._write_http(writer, HttpResponse(403, "Forbidden"))
+                return
         if upgrade == "websocket" and path in self.ws_routes:
             if self.ws_auth_check and not self.ws_auth_check(path, headers):
                 await self._write_http(writer, HttpResponse.unauthorized("Pairing required"))
                 return
 
             ws_key = headers.get("sec-websocket-key", "")
-            if not ws_key:
+            if not ws_key.isascii() or len(ws_key) != 24:
                 await self._write_http(writer, HttpResponse(400, "Bad Request", b"Missing WS key"))
                 return
             accept = compute_ws_accept(ws_key)
@@ -358,10 +370,13 @@ class AsyncWsHttpServer:
             ws = WebSocketConnection(reader, writer, path, query, headers, peer)
             try:
                 await self.ws_routes[path](ws)
+            except (OSError, ConnectionError):
+                pass
             except Exception as exc:
                 logger.exception("WebSocket handler error on %s (%s): %s", path, peer, exc)
             finally:
                 await ws.close()
+                writer.close()
             return
 
         # Read request body if Content-Length is present
@@ -401,6 +416,9 @@ class AsyncWsHttpServer:
         self, writer: asyncio.StreamWriter, resp: HttpResponse, head_only: bool = False
     ) -> None:
         hdrs = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "Cache-Control": "no-store",
             "Content-Type": resp.content_type,
             "Content-Length": str(len(resp.body)),
             "Connection": "close",

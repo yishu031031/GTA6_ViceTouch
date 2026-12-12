@@ -10,6 +10,8 @@ import os
 import re
 import struct
 import unittest
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -165,8 +167,10 @@ class TestCoreAndPipeline(unittest.TestCase):
             gop=30,
             webrtc_media_port=8189,
         )
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         mgr = MediaPipelineManager(
-            root_dir=ROOT_DIR,
+            root_dir=Path(tmp.name),
             advertise_ips=["100.72.140.74", "192.168.1.50"],
             config=cfg,
             ffmpeg_bin="ffmpeg.exe",
@@ -174,7 +178,14 @@ class TestCoreAndPipeline(unittest.TestCase):
         )
         cmd = mgr.build_ffmpeg_command("window")
         joined = " ".join(cmd)
-        self.assertIn("gfxcapture=window_exe=(?i)^larp\\.exe$:max_framerate=60:width=1280:height=720", joined)
+        self.assertIn(r"gfxcapture=window_exe=(?i)^larp\\.exe$:max_framerate=60:width=1280:height=720", joined)
+        self.assertNotIn("hwdownload", joined)
+        self.assertNotIn("monitor_idx", joined)
+        with self.assertRaises(ValueError):
+            mgr.build_ffmpeg_command("monitor")
+        self.assertIn("-filter_complex", cmd)
+        self.assertIn("-flush_packets 1", joined)
+        self.assertIn("-rc-lookahead 0", joined)
         self.assertIn("-c:v h264_nvenc", joined)
         self.assertIn("-preset p2 -tune ull", joined)
         self.assertIn("-b:v 4M", joined)
@@ -183,11 +194,30 @@ class TestCoreAndPipeline(unittest.TestCase):
 
         yml_path = mgr.write_mediamtx_config()
         yml = yml_path.read_text(encoding="utf-8")
+        self.assertIn("moq: no", yml)
         self.assertIn("rtspAddress: 127.0.0.1:8554", yml)
         self.assertIn("webrtcAddress: 127.0.0.1:8889", yml)
         self.assertIn("webrtcLocalUDPAddress: :8189", yml)
         self.assertIn("webrtcLocalTCPAddress: :8189", yml)
         self.assertIn("100.72.140.74", yml)
+
+    def test_one_time_pairing_and_replace(self):
+        auth = PairingAuthManager()
+        old = auth.pairing_code
+        ok, _, first = auth.verify_and_issue_session(old, "tablet")
+        self.assertTrue(ok)
+        self.assertFalse(auth.verify_and_issue_session(old, "tablet")[0])
+        first_cookie = {"cookie": f"{COOKIE_NAME}={first}"}
+        self.assertTrue(auth.is_authenticated(first_cookie))
+        self.assertTrue(auth.verify_and_issue_session(auth.pairing_code, "tablet")[0])
+        self.assertFalse(auth.is_authenticated(first_cookie))
+
+    def test_focus_needs_exact_process_name(self):
+        from server.focus_guard import FocusGuard
+        f = FocusGuard(force_simulate=True)
+        f.force_simulate = False
+        with patch.object(f, "_query_win32_foreground", return_value=("larp-other.exe", "")):
+            self.assertFalse(f.check().focused)
 
     def test_pairing_rate_limit(self):
         auth = PairingAuthManager(pairing_code="123456", max_attempts_per_min=3)
@@ -207,6 +237,11 @@ class TestCoreAndPipeline(unittest.TestCase):
 
 class TestLiteEndToEnd(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = patch("server.app.ROOT_DIR", Path(self.tmp.name))
+        root.start()
+        self.addCleanup(root.stop)
         self.app = Gta6ViceTouchLiteApp(
             force_simulate=True,
             pairing_code="654321",
@@ -300,6 +335,33 @@ class TestLiteEndToEnd(unittest.IsolatedAsyncioTestCase):
 
         writer.close()
         await task
+
+    async def test_cancel_chord_before_trigger(self):
+        b = SimulationBackend()
+        state = InputStateManager(b)
+        task = asyncio.create_task(state.chord(["Tab", "KeyQ"]))
+        await asyncio.sleep(0)
+        self.assertEqual(state.pressed_keys, {"Tab"})
+        state.release_all("interruption")
+        await task
+        self.assertFalse(state.has_active_inputs)
+        self.assertNotIn("KeyQ", [ev.detail["code"] for ev in b.events])
+
+    async def test_control_disconnect_cancels_scheduled_input(self):
+        cookie = await self._pair_cookie()
+        _, _, _, reader, writer, task = await ws_connect(self.app, "/ws/input", cookie)
+        await read_server_frame(reader)
+        writer.write(encode_masked_client_frame(OP_TEXT, b'{"t":"ch","k":["Tab","KeyQ"]}'))
+        writer.close()
+        await task
+        await asyncio.sleep(0.06)
+        self.assertFalse(self.app.input_state.has_active_inputs)
+        self.assertFalse(any(e.detail.get("code") == "KeyQ" for e in self.app.backend.events))
+
+    async def test_origin_mismatch(self):
+        code, *_ = await http_request(self.app, "POST", "/api/auth/pair", b"{}",
+                                      headers={"Origin": "https://invalid.example"})
+        self.assertEqual(code, 403)
 
     async def test_single_controller_lease_and_watchdog(self):
         cookie = await self._pair_cookie()
