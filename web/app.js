@@ -283,6 +283,48 @@
     pinDisplayEl.textContent = pinInput.padEnd(6, "_");
   }
 
+  const pinCard = document.getElementById("pinCard");
+  const deviceCard = document.getElementById("deviceCard");
+  const retryDevice = document.getElementById("btnDeviceRetry");
+  const focusBtn = document.getElementById("btnFocusGame");
+  let deviceRoute = null;
+  let checkingDevice = false;
+  let focusReady = true;
+
+  function showPinGate() {
+    pinCard.hidden = false;
+    deviceCard.hidden = true;
+    pairGateEl.classList.remove("hidden");
+  }
+
+  function pauseTablet(route) {
+    deviceRoute = route;
+    authenticated = inputConnected = false;
+    clearTimeout(wsReconnectTimer);
+    if (inputWs) {
+      inputWs.onclose = null;
+      inputWs.close();
+      inputWs = null;
+    }
+    releaseAllInputs("paused", false);
+    closeWebRtc(false);
+    updateConnBadge();
+    focusBannerEl.classList.remove("visible");
+    const labels = {
+      relay: ["当前为中继连接", "视频和操控已暂停。切换到直连后，点下方按钮继续，无需配对码。"],
+      pending: ["等待平板直连", "尚未建立点对点连接。请保持 Tailscale 在线，稍后重新检查。"],
+      unknown: ["暂时无法确认设备或直连", "已暂停视频和操控。请确认 Tailscale 处于已连接状态。"],
+      offline: ["无法连接电脑", "请检查 Tailscale 和电脑端的 ViceTouch 服务。"],
+      signedOut: ["已退出操控", "这台平板可以通过设备验证重新连接。"]
+    };
+    const [title, hint] = labels[route] || labels.unknown;
+    document.getElementById("deviceTitle").textContent = title;
+    document.getElementById("deviceHint").textContent = hint;
+    pinCard.hidden = true;
+    deviceCard.hidden = false;
+    pairGateEl.classList.remove("hidden");
+  }
+
   let pairing = false;
   async function submitPairing() {
     if (pairing) return;
@@ -334,7 +376,7 @@
   document.getElementById("btnPinSubmit").addEventListener("click", submitPairing);
 
   window.addEventListener("keydown", (e) => {
-    if (authenticated) return;
+    if (authenticated || pinCard.hidden) return;
     if (/^[0-9]$/.test(e.key) && pinInput.length < 6) {
       pinInput += e.key;
       renderPin();
@@ -449,16 +491,20 @@
     if (rttMs !== null) parts.push(`${rttMs}ms`);
     if (!settings.videoEnabled) parts.push("纯控");
     else if (webrtcFps > 0) parts.push(`${webrtcFps}fps`);
-    connTextEl.textContent = parts.length ? parts.join(" · ") : "已直连";
+    if (deviceRoute === "direct") parts.unshift("直连");
+    connTextEl.textContent = parts.length ? parts.join(" · ") : "已连接";
   }
 
   function updateFocusBanner(focus) {
-    if (!focus || !focus.guard || focus.focused) {
+    focusReady = !!focus && (!focus.guard || focus.focused);
+    focusBtn.disabled = false;
+    if (focusReady) {
       focusBannerEl.classList.remove("visible");
       return;
     }
-    const fg = focus.fg || "桌面/其他程序";
-    focusTextEl.textContent = `当前前台为 ${fg}，已自动暂停按键注入`;
+    focusTextEl.textContent = focus?.actionOk === false
+      ? "Windows 未切换窗口。请在电脑或 ToDesk 点一下游戏窗口。"
+      : "游戏不在前台，操控已暂停";
     focusBannerEl.classList.add("visible");
   }
 
@@ -480,12 +526,14 @@
     inputWs = ws;
 
     ws.onopen = () => {
+      if (ws !== inputWs) return;
       releaseAllInputs("reconnect", false);
       inputConnected = true;
       updateConnBadge();
     };
 
     ws.onmessage = (ev) => {
+      if (ws !== inputWs) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.t === "reset") {
@@ -495,9 +543,17 @@
           updateConnBadge();
         } else if (msg.t === "hello") {
           updateFocusBanner(msg.focus);
+          if (deviceRoute === "direct" && settings.videoEnabled && !webrtcPc) startWebRtc();
         } else if (msg.t === "focus") {
           updateFocusBanner(msg);
           if (!msg.focused) releaseAllInputs("focus", false);
+          if (msg.focused && msg.actionOk) showToast("已切回游戏，可以操控");
+        } else if (msg.t === "input_ok") {
+          showToast("电脑已接收操作");
+        } else if (msg.t === "input_failed") {
+          showToast(msg.capture ? "未捕获鼠标，请检查游戏窗口是否被遮挡" : "Windows 未接收操作，请检查游戏权限");
+        } else if (msg.t === "captured") {
+          showToast("已点击游戏窗口中心");
         } else if (msg.t === "replaced") {
           showToast(msg.reason || "控制权已被另一设备接管");
         }
@@ -509,26 +565,34 @@
       rttMs = null;
       releaseAllInputs("disconnected", false);
       updateConnBadge();
+      if (ev.code === 4004) return pauseTablet(ev.reason === "relay" ? "relay" : "pending");
       if (ev.code === 4003) {
+        if (deviceRoute) return pauseTablet("signedOut");
         authenticated = false;
         pinInput = "";
         renderPin();
         closeWebRtc(false);
-        pairGateEl.classList.remove("hidden");
+        showPinGate();
         return;
       }
-      if (ev.code === 4001) return; // Explicitly replaced
+      if (ev.code === 4001) {
+        if (deviceRoute) pauseTablet("signedOut");
+        return;
+      }
+      if (deviceRoute) closeWebRtc(false);
       if (authenticated) {
         wsReconnectTimer = setTimeout(async () => {
           if (!authenticated || ws !== inputWs) return;
           try {
             const status = await (await fetch("/api/auth/status", {cache: "no-store"})).json();
+            if (status.deviceRoute && status.deviceRoute !== "direct") return pauseTablet(status.deviceRoute);
             if (!status.authenticated) {
+              if (deviceRoute) return checkSession();
               authenticated = false;
               closeWebRtc(false);
               pinInput = "";
               renderPin();
-              pairGateEl.classList.remove("hidden");
+              showPinGate();
               return;
             }
           } catch {}
@@ -641,9 +705,14 @@
       });
 
       if (attempt.signal.aborted || pc !== webrtcPc) return;
+      if (resp.status === 403 && deviceRoute) {
+        const blocked = await resp.json();
+        return pauseTablet(blocked.deviceRoute || "unknown");
+      }
       if (resp.status === 401) {
+        if (deviceRoute) return pauseTablet("signedOut");
         authenticated = false;
-        pairGateEl.classList.remove("hidden");
+        showPinGate();
         return;
       }
 
@@ -1066,17 +1135,43 @@
     });
   });
 
+  function requestGameFocus() {
+    if (!inputConnected) return showToast("控制通道未连接");
+    if (focusBtn.disabled) return;
+    focusBtn.disabled = true;
+    focusTextEl.textContent = "正在切回游戏…";
+    releaseAllInputs("refocus", false);
+    sendInput({ t: "focus_game" });
+    setTimeout(() => {
+      if (!focusBtn.disabled) return;
+      focusBtn.disabled = false;
+      if (!focusReady) focusTextEl.textContent = "未收到确认，请再试一次";
+    }, 2500);
+  }
+  // An unfocused first tap only requests focus. Never replay its game action.
+  document.addEventListener("pointerdown", e => {
+    if (!authenticated || !e.target.closest(".v-control, [data-quick-action], [data-drawer-key], #lookPad")) return;
+    if (inputConnected && focusReady) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (inputConnected) requestGameFocus();
+    else showToast("控制通道正在重连");
+  }, true);
+
+  stageEl.addEventListener("wheel", e => {
+    if (!authenticated || !inputConnected || e.ctrlKey || !e.deltaY) return;
+    e.preventDefault();
+    if (!focusReady) return showToast("请先切回游戏");
+    sendInput({t: "wh", d: e.deltaY < 0 ? 1 : -1});
+  }, { passive: false });
+
   const triggerCapture = () => {
+    if (!focusReady) return requestGameFocus();
     sendInput({ t: "cap" });
-    showToast("已请求捕获鼠标，请保持 GTA6 在前台");
   };
   document.getElementById("btnCaptureMouse").addEventListener("click", triggerCapture);
   document.getElementById("btnDrawerCapture").addEventListener("click", triggerCapture);
-
-  document.getElementById("btnFocusGame").addEventListener("click", () => {
-    sendInput({ t: "focus_game" });
-    showToast("正在将 GTA6 窗口置顶…");
-  });
+  focusBtn.addEventListener("click", requestGameFocus);
 
   document.getElementById("btnEmergencyRelease").addEventListener("click", () => {
     releaseAllInputs("emergency_button");
@@ -1100,7 +1195,8 @@
     pinInput = "";
     renderPin();
     closeDrawer("menuDrawer");
-    pairGateEl.classList.remove("hidden");
+    if (deviceRoute) return pauseTablet("signedOut");
+    showPinGate();
   });
 
   const btnToggleVideo = document.getElementById("btnToggleVideo");
@@ -1242,28 +1338,45 @@
     applyVisualSettings();
     renderControls();
     connectInputWs();
-    if (settings.videoEnabled) {
+    if (!deviceRoute && settings.videoEnabled) {
       startWebRtc();
     }
     requestWakeLock();
   }
 
-  async function init() {
-    renderPin();
-    syncSettingsUI();
-    applyVisualSettings();
+  async function checkSession() {
+    if (checkingDevice) return;
+    checkingDevice = true;
+    retryDevice.disabled = true;
     try {
-      const resp = await fetch("/api/auth/status");
+      const resp = await fetch("/api/auth/status", {cache: "no-store"});
+      if (!resp.ok) return pauseTablet("unknown");
       const data = await resp.json();
-      if (data.authenticated) {
-        authenticated = true;
-        pairGateEl.classList.add("hidden");
-        await bootAuthenticatedSession();
-        return;
+      deviceRoute = data.deviceRoute || null;
+      if (deviceRoute && deviceRoute !== "direct") return pauseTablet(deviceRoute);
+      if (!data.authenticated && deviceRoute === "direct") {
+        const login = await fetch("/api/auth/device", {
+          method: "POST", headers: {"X-ViceTouch": "device"}, cache: "no-store"
+        });
+        const result = await login.json();
+        if (!login.ok || !result.ok) return pauseTablet(result.deviceRoute || "unknown");
+      } else if (!data.authenticated) {
+        return showPinGate();
       }
-    } catch {}
-    pairGateEl.classList.remove("hidden");
+      authenticated = true;
+      pairGateEl.classList.add("hidden");
+      await bootAuthenticatedSession();
+    } catch {
+      pauseTablet("offline");
+    } finally {
+      checkingDevice = false;
+      retryDevice.disabled = false;
+    }
   }
 
-  init();
+  retryDevice.addEventListener("click", checkSession);
+  renderPin();
+  syncSettingsUI();
+  applyVisualSettings();
+  checkSession();
 })();

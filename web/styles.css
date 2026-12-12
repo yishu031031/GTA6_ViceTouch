@@ -220,16 +220,19 @@ html, body {
 /* Focus Guard Banner */
 #focusBanner {
   position: fixed;
-  top: 48px;
+  top: 53px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  line-height: 1.45;
   left: 50%;
   transform: translateX(-50%);
   z-index: 45;
   display: none;
   align-items: center;
   gap: 10px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(255, 176, 46, 0.24);
+  padding: 7px 8px 7px 14px;
+  border-radius: 16px;
+  background: rgba(21, 20, 24, .95);
   border: 1.5px solid var(--accent-warn);
   backdrop-filter: blur(8px);
   color: #fff3d6;
@@ -696,3 +699,12 @@ html, body {
 .toast.show {
   opacity: 1;
 }
+
+#btnFocusGame, #btnDeviceRetry {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 9px 15px;
+  font-size: 14px;
+}
+#btnFocusGame:disabled, #btnDeviceRetry:disabled { opacity: .65; }
+#deviceHint { margin: 12px 0 20px; line-height: 1.65; }

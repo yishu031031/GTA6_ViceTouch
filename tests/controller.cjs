@@ -9,10 +9,17 @@ async function main() {
   try {
     const page = await browser.newPage({ viewport: {width: 1280, height: 800}, hasTouch: true });
     const errors = [];
+    let routeState = {authenticated:true};
+    let autoPairCount = 0;
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", route => {
       const p = new URL(route.request().url()).pathname;
-      if (p === "/api/auth/status") return route.fulfill({json: {authenticated:true}});
+      if (p === "/api/auth/status") return route.fulfill({json: routeState});
+      if (p === "/api/auth/device") {
+        assert.equal(route.request().headers()["x-vicetouch"],"device");
+        autoPairCount++;
+        return route.fulfill({json:{ok:true}});
+      }
       if (p === "/api/keymap") return route.fulfill({json: require("../config/GTA6-LarpCity-Classic.json")});
       if (!["/", "/styles.css", "/app.js", "/icon.svg", "/manifest.webmanifest"].includes(p)) return route.abort();
       return route.fulfill({path: path.join(__dirname,"..","web",p === "/" ? "index.html" : p)});
@@ -102,6 +109,35 @@ async function main() {
         assert.deepEqual(covered,[],mode+" "+width+"x"+height);
       }
     }
+    await page.setViewportSize({width:1280,height:800});
+    routeState = {authenticated:false, deviceRoute:"relay"};
+    await page.reload();
+    await page.getByText("当前为中继连接").waitFor({timeout:3000});
+    assert.equal(await page.locator("#pairKeypad").isVisible(), false);
+    assert.equal(await page.evaluate(()=>!!window.channel),false);
+    routeState = {authenticated:false, deviceRoute:"direct"};
+    await page.locator("#btnDeviceRetry").tap();
+    await page.waitForSelector("[data-control=onFoot_move]", {timeout:3000});
+    assert.equal(autoPairCount,1);
+    await page.evaluate(()=>channel.onmessage({data:JSON.stringify({t:"hello", focus:{focused:false,guard:true}})}));
+    await page.locator("[data-control=onFoot_wheelUp]").tap();
+    assert.deepEqual(await page.evaluate(()=>messages),[{t:"focus_game"}]);
+    await page.evaluate(()=>channel.onmessage({data:JSON.stringify({t:"focus",focused:true,guard:true,actionOk:true})}));
+    await page.locator("[data-control=onFoot_wheelUp]").tap();
+    await page.locator("[data-control=onFoot_wheelDown]").tap();
+    await page.locator("[data-quick-action='common:map']").tap();
+    await page.mouse.move(640,390);
+    await page.mouse.wheel(0,-120);
+    await page.waitForFunction(()=>messages.filter(m=>m.t==="wh").length===3,null,{timeout:2500});
+    assert.deepEqual(await page.evaluate(()=>messages.slice(1)),[
+      {t:"wh",d:1},{t:"wh",d:-1},{t:"kd",c:"KeyM"},{t:"ku",c:"KeyM"},{t:"wh",d:1}]);
+    await page.evaluate(()=>channel.onclose({code:4004}));
+    assert.equal(await page.locator("#deviceCard").isVisible(),true);
+    assert.equal(await page.locator("#pairKeypad").isVisible(),false);
+    routeState = {authenticated:false};
+    await page.reload();
+    await page.locator("#pairKeypad").waitFor({timeout:3000});
+    console.log("PASS direct-only auto pairing, focus recovery, real taps, mouse wheel + relay pause");
     assert.deepEqual(errors,[]);
     console.log("PASS all 3 layouts at 4 viewport sizes");
   } finally { await browser.close(); }

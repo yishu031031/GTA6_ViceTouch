@@ -6,6 +6,7 @@ import ctypes
 import logging
 import os
 import sys
+import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -54,7 +55,9 @@ class FocusGuard:
             self._kernel32.CloseHandle.argtypes = (wt.HANDLE,)
             for f in (self._user32.IsWindowVisible, self._user32.IsIconic, self._user32.SetForegroundWindow):
                 f.argtypes = (wt.HWND,)
-            self._user32.ShowWindow.argtypes = (wt.HWND, ctypes.c_int)
+            self._user32.ShowWindowAsync.argtypes = (wt.HWND, ctypes.c_int)
+            self._user32.GetWindow.argtypes = (wt.HWND, wt.UINT)
+            self._user32.GetWindow.restype = wt.HWND
         else:
             self._user32 = None
             self._kernel32 = None
@@ -134,7 +137,7 @@ class FocusGuard:
         EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 
         def callback(hwnd, _lparam):
-            if not self._user32.IsWindowVisible(hwnd):
+            if not self._user32.IsWindowVisible(hwnd) or self._user32.GetWindow(hwnd, 4):
                 return True
             pid = ctypes.c_ulong(0)
             self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -162,9 +165,16 @@ class FocusGuard:
             return False
 
         try:
+            if self.check().focused:
+                return True
             if self._user32.IsIconic(found_hwnd.value):
-                self._user32.ShowWindow(found_hwnd.value, SW_RESTORE)
+                self._user32.ShowWindowAsync(found_hwnd.value, SW_RESTORE)
+            # Activation across desktop threads can complete after the API returns.
             self._user32.SetForegroundWindow(found_hwnd.value)
+            for _ in range(25):
+                if self.check().focused:
+                    return True
+                time.sleep(0.03)
             return self.check().focused
         except Exception as exc:
             logger.warning("Failed focusing game window: %s", exc)

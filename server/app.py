@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 from urllib.parse import parse_qs
 
+from .trusted_device import Device, RouteCheck
 from .auth import PairingAuthManager
 from .focus_guard import FocusGuard
 from .keymap import load_and_validate_config
@@ -74,6 +75,8 @@ class Gta6ViceTouchLiteApp:
             pairing_code=pairing_code,
             code_file=ROOT_DIR / "runtime" / "pairing_code.txt",
         )
+        self.device = Device.load(ROOT_DIR / "runtime" / "trusted_device.json")
+        self.route = RouteCheck(self.device) if self.device else None
         self.focus_guard = FocusGuard(
             target_exes=[target_exe],
             enabled=not disable_focus_guard,
@@ -101,14 +104,45 @@ class Gta6ViceTouchLiteApp:
             for field in ("inputs", "alternatives")
             for group in action.get(field, []) for token in group if token != "AltLeft"
         }
+        self._accepted = self._blocked = self._failed = 0
         self._last_focus_state: Optional[bool] = None
         self._watchdog_task: Optional[asyncio.Task] = None
 
         self.server = AsyncWsHttpServer(
             http_handler=self.handle_http,
             ws_routes={"/ws/input": self.handle_input_ws},
-            ws_auth_check=lambda _path, headers: self.auth.is_authenticated(headers),
+            ws_auth_check=self._allow_ws,
         )
+
+    def _tablet(self, ip: str) -> bool:
+        return self.device is not None and ip == self.device.peer_ip
+
+    def _tablet_origin(self, local_ip: str, headers: dict, require_origin=True) -> bool:
+        host = f"{local_ip}:{self.server.bound_port}"
+        return (self.device is not None and local_ip == self.device.local_ip
+                and headers.get("host") == host
+                and (not require_origin or headers.get("origin") == "http://" + host))
+
+    async def _allow_ws(self, path, headers, peer_ip, local_ip):
+        if not self.auth.is_authenticated(headers, peer_ip):
+            return False
+        if self._tablet(peer_ip):
+            if not self._tablet_origin(local_ip, headers) or await self.route.read(True) != "direct":
+                return False
+        return self.auth.is_authenticated(headers, peer_ip)
+
+    async def _watch_link(self, ws):
+        while self.active_ws is ws and not ws.closed:
+            await asyncio.sleep(0.65)
+            route = await self.route.read(True)
+            if self.active_ws is not ws or ws.closed:
+                break
+            if route != "direct":
+                self._release("route_lost")
+                self.active_ws = None
+                await asyncio.gather(asyncio.to_thread(self.media.stop),
+                                     ws.close(4004, route))
+                break
 
     async def start(self, host: str = "0.0.0.0", port: int = 8765) -> None:
         await self.server.start(host, port)
@@ -204,16 +238,37 @@ class Gta6ViceTouchLiteApp:
     async def handle_http(self, req: HttpRequest) -> HttpResponse:
         path = req.path
 
-        # --- Public auth endpoints ---
+        tablet = self._tablet(req.peer_ip)
+        valid = self.auth.is_authenticated(req.headers, req.peer_ip)
+        # Browser requests must target the server's actual Tailscale address.
+        if tablet and path.startswith("/api/") and not self._tablet_origin(
+            req.local_ip, req.headers, req.method != "GET"
+        ):
+            return HttpResponse.json({"error": "请使用电脑的 Tailscale 地址"}, 403)
         if path == "/api/auth/status" and req.method == "GET":
-            return HttpResponse.json(
-                {
-                    "authenticated": self.auth.is_authenticated(req.headers),
-                    "app": "GTA6 ViceTouch Lite",
-                }
-            )
+            result = {"authenticated": valid, "app": "GTA6 ViceTouch Lite"}
+            if tablet:
+                result["deviceRoute"] = await self.route.read()
+                result["authenticated"] = valid and result["deviceRoute"] == "direct"
+            return HttpResponse.json(result)
+
+        if path == "/api/auth/device" and req.method == "POST":
+            if not tablet or req.headers.get("x-vicetouch") != "device":
+                return HttpResponse.unauthorized("请使用配对码")
+            route = await self.route.read(True)
+            if route != "direct":
+                return HttpResponse.json({"ok": False, "deviceRoute": route}, 403)
+            if self.auth.is_authenticated(req.headers, req.peer_ip):
+                return HttpResponse.json({"ok": True})
+            token = self.auth.issue_session(req.peer_ip)
+            if self.active_ws is not None or self.media.status()["active"]:
+                await self._end_session()
+            logger.info("Verified tablet signed in via Tailscale")
+            return HttpResponse.json({"ok": True}, cookies=[self.auth.make_set_cookie(token)])
 
         if path == "/api/auth/pair" and req.method == "POST":
+            if tablet:
+                return HttpResponse.json({"error": "请刷新页面，使用设备免码连接"}, 403)
             try:
                 payload = json.loads(req.body.decode("utf-8"))
                 code = str(payload.get("code", ""))
@@ -232,7 +287,7 @@ class Gta6ViceTouchLiteApp:
             )
 
         if path == "/api/auth/logout" and req.method == "POST":
-            if self.auth.is_authenticated(req.headers):
+            if valid:
                 self.auth.revoke_session(req.headers)
                 await self._end_session()
             return HttpResponse.json(
@@ -256,7 +311,7 @@ class Gta6ViceTouchLiteApp:
             return HttpResponse.file(target) if target else HttpResponse.not_found()
 
         # --- Everything below requires authenticated session cookie ---
-        if not self.auth.is_authenticated(req.headers):
+        if not valid:
             return HttpResponse.unauthorized("请先输入 6 位配对码完成认证")
 
         if path == "/api/info" and req.method == "GET":
@@ -288,10 +343,23 @@ class Gta6ViceTouchLiteApp:
             return HttpResponse.file(target) if target else HttpResponse.not_found()
 
         if path == "/api/webrtc/whep" and req.method == "POST":
+            owner = self.active_ws
+            if tablet:
+                route = await self.route.read(True)
+                if route != "direct":
+                    return HttpResponse.json({"deviceRoute": route}, 403)
+                if (not owner or self.active_ws is not owner or owner.closed
+                        or owner.peer_ip != req.peer_ip
+                        or not self.auth.is_authenticated(req.headers, req.peer_ip)):
+                    return HttpResponse.json({"error": "请先连接控制通道"}, 409)
             loop = asyncio.get_running_loop()
             status, body, out_hdrs = await loop.run_in_executor(
                 None, self.media.proxy_whep_offer, req.body
             )
+            if tablet and (owner is not self.active_ws or owner.closed or self.route.route != "direct"):
+                if self.active_ws is None:
+                    await asyncio.to_thread(self.media.stop)
+                return HttpResponse.json({"error": "控制连接已暂停"}, 409)
             ctype = "application/sdp" if status in (200, 201) else "text/plain; charset=utf-8"
             return HttpResponse(
                 status=status,
@@ -327,6 +395,8 @@ class Gta6ViceTouchLiteApp:
                 pass
 
         self.active_ws = ws
+        watch = asyncio.create_task(self._watch_link(ws)) if self._tablet(ws.peer_ip) else None
+        self._accepted = self._blocked = self._failed = 0
         self.input_state.last_activity_ts = time.monotonic()
         self._media_idle_since = None
         self._last_focus_state = None
@@ -334,6 +404,7 @@ class Gta6ViceTouchLiteApp:
         try:
             fs = self.focus_guard.check()
             self._last_focus_state = fs.focused
+            logger.info("Controller ready. Game in foreground=%s", fs.focused)
             await ws.send_json(
                 {
                     "t": "hello",
@@ -357,14 +428,26 @@ class Gta6ViceTouchLiteApp:
                     data = json.loads(payload.decode("utf-8"))
                 except Exception:
                     continue
-                if self.active_ws is not ws or not self.auth.is_authenticated(ws.headers):
+                if self.active_ws is not ws or not self.auth.is_authenticated(ws.headers, ws.peer_ip):
+                    break
+                if watch and (watch.done() or self.route.route != "direct"
+                              or time.monotonic() - self.route.updated > 2.5):
+                    await ws.close(4004, "Direct connection required")
                     break
                 if isinstance(data, dict):
                     await self._dispatch_input_message(ws, data)
         finally:
+            if watch:
+                if self.active_ws is ws:
+                    watch.cancel()
+                await asyncio.gather(watch, return_exceptions=True)
             if self.active_ws is ws:
                 self.active_ws = None
                 self._release(f"client_disconnect_{ws.peer}")
+                if watch:
+                    await asyncio.to_thread(self.media.stop)
+            logger.info("Control totals: sent=%d unfocused=%d failed=%d",
+                        self._accepted, self._blocked, self._failed)
             logger.info("Controller disconnected: %s", ws.peer)
 
     async def _dispatch_input_message(self, ws: WebSocketConnection, data: Dict) -> None:
@@ -380,8 +463,13 @@ class Gta6ViceTouchLiteApp:
             return
 
         if mtype == "focus_game":
-            ok = self.focus_guard.focus_game_window()
+            self._release("refocus")
+            await asyncio.to_thread(self.focus_guard.focus_game_window)
+            if ws is not self.active_ws or ws.closed:
+                return
             fs = self.focus_guard.check()
+            ok = fs.focused
+            logger.info("Game focus request: %s", ok)
             self._last_focus_state = fs.focused
             await ws.send_json(
                 {
@@ -397,6 +485,9 @@ class Gta6ViceTouchLiteApp:
         # Enforce Focus Guard on all input injection events
         fs = self.focus_guard.check()
         if not fs.focused:
+            self._blocked += 1
+            if self._blocked == 1:
+                logger.info("Controller input paused because game is not in foreground")
             if self.input_state.has_active_inputs:
                 self._release(f"focus_blocked_{fs.foreground_exe}")
             if self._last_focus_state is not False:
@@ -411,20 +502,21 @@ class Gta6ViceTouchLiteApp:
                 )
             return
 
+        ok = None
         if mtype in ("kd", "ku", "md", "mu"):
             code = data.get("c" if mtype[0] == "k" else "b")
             if not isinstance(code, str) or code not in self._allowed_tokens:
                 return
             handler = {"kd": self.input_state.key_down, "ku": self.input_state.key_up,
                        "md": self.input_state.mouse_down, "mu": self.input_state.mouse_up}
-            handler[mtype](code)
+            ok = handler[mtype](code)
         elif mtype == "mm":
             dx, dy = data.get("dx", 0), data.get("dy", 0)
             if all(type(v) in (int, float) and -100000 <= v <= 100000 for v in (dx, dy)):
                 self.input_state.mouse_delta(dx, dy)
         elif mtype == "wh":
             if type(data.get("d")) is int:
-                self.input_state.wheel(data["d"])
+                ok = self.input_state.wheel(data["d"])
         elif mtype == "ch":
             keys = data.get("k")
             if (keys in (["Tab", "KeyQ"], ["Tab", "mouseMiddle"], ["AltLeft", "Enter"])
@@ -434,7 +526,19 @@ class Gta6ViceTouchLiteApp:
                     and self.focus_guard.check().focused
                 ))
         elif mtype == "cap":
-            self.input_state.click_center()
+            ok = self.input_state.click_center()
+            if ok:
+                await ws.send_json({"t": "captured"})
+        if ok is True:
+            self._accepted += 1
+            if self._accepted == 1:
+                logger.info("First button or wheel event accepted by input backend")
+                await ws.send_json({"t": "input_ok"})
+        elif ok is False:
+            self._failed += 1
+            if self._failed == 1 or self._failed % 20 == 0:
+                logger.warning("Windows input was not accepted (%s)", mtype)
+                await ws.send_json({"t": "input_failed", "capture": mtype == "cap"})
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -494,7 +598,9 @@ async def run_server_forever(args: argparse.Namespace) -> None:
     if sys.stdout.isatty():
         print(f"  本次配对码  {app.auth.pairing_code}")
     print(f"  下一次配对请查看 {app.auth.code_file}，每次成功后自动更换。")
-    print("  在华为 MatePad 浏览器打开以下地址并输入配对码：")
+    if app.device:
+        print("  已启用 Tailscale 设备免码，仅允许已核实的直连。其他设备需要配对码。")
+    print("  在平板浏览器打开以下地址")
     for ip in app.ips:
         tag = " (Tailscale)" if ip.startswith("100.") else " (局域网)"
         print(f"    -> http://{ip}:{app.server.bound_port}{tag}")

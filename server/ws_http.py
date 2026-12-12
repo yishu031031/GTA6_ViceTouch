@@ -74,6 +74,7 @@ class WebSocketConnection:
         self.query = query
         self.headers = headers
         self.peer = peer
+        self.peer_ip = peer.rsplit(":", 1)[0]
         self.closed = False
         self._write_lock = asyncio.Lock()
 
@@ -201,6 +202,7 @@ class HttpRequest:
     body: bytes
     peer: str
     peer_ip: str
+    local_ip: str = ""
 
 
 @dataclass
@@ -268,7 +270,7 @@ class HttpResponse:
 
 HttpHandler = Callable[[HttpRequest], Awaitable[HttpResponse]]
 WsHandler = Callable[[WebSocketConnection], Awaitable[None]]
-WsAuthCheck = Callable[[str, Dict[str, str]], bool]
+WsAuthCheck = Callable[[str, Dict[str, str], str, str], Awaitable[bool]]
 
 
 class AsyncWsHttpServer:
@@ -305,6 +307,7 @@ class AsyncWsHttpServer:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass
+        local_ip = str((writer.get_extra_info("sockname") or ("",))[0])
         peer_info = writer.get_extra_info("peername")
         peer_ip = str(peer_info[0]) if peer_info else "unknown"
         peer = f"{peer_ip}:{peer_info[1]}" if peer_info else "unknown"
@@ -349,7 +352,7 @@ class AsyncWsHttpServer:
                 await self._write_http(writer, HttpResponse(403, "Forbidden"))
                 return
         if upgrade == "websocket" and path in self.ws_routes:
-            if self.ws_auth_check and not self.ws_auth_check(path, headers):
+            if self.ws_auth_check and not await self.ws_auth_check(path, headers, peer_ip, local_ip):
                 await self._write_http(writer, HttpResponse.unauthorized("Pairing required"))
                 return
 
@@ -404,6 +407,7 @@ class AsyncWsHttpServer:
             body=body,
             peer=peer,
             peer_ip=peer_ip,
+            local_ip=local_ip,
         )
         try:
             resp = await self.http_handler(req)

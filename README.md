@@ -139,7 +139,7 @@ flowchart LR
    * RTSP 和 WebRTC 信令服务只监听本机。MoQ 已禁用。捕获游戏窗口失败时停止推流，不会自动切到桌面。
 2. **游戏窗口焦点保护（Focus Guard）**
    * Windows 注入前实时校验前台进程是否为 `larp.exe`；一旦切出游戏（例如弹回桌面或聊天窗口），**自动暂停按键注入并释放全部已按下按键**；
-   * 平板顶栏会弹出黄色提醒，点击 **【切回 GTA6】** 即可远程置顶游戏窗口。
+   * 点击 **切回游戏并操控** 后等待前台确认。失焦时首次点触只尝试恢复焦点，避免在桌面误操作。
 3. **单一控制权租约 + 多重防卡键**
    * 新设备接管控制权时自动释放旧连接按键，杜绝多标签页冲突；
    * 切换模式、浏览器切后台、断线或 2.5 秒心跳超时均自动触发全键安全释放。
@@ -167,11 +167,11 @@ start_windows.bat
 首次运行会自动准备 `bin\mediamtx.exe`。每次配对请在电脑上查看 `runtime/pairing_code.txt`。控制台直连地址示例如下。
 ```text
   -> http://192.168.x.x:8765 (局域网，推荐最低延迟)
-  -> http://100.x.y.z:8765   (Tailscale 异地直连)
+  -> http://100.x.y.z:8765   (Tailscale 异地访问)
 ```
 
 ### 第 3 步：在华为 MatePad（HarmonyOS 5.1）全屏开玩
-1. 用华为自带浏览器打开上方地址，输入 **6 位配对码**；
+1. 用平板浏览器打开对应地址。默认输入 **6 位配对码**。已在电脑上登记的 Tailscale 设备可按下文免码进入。
 2. 点击顶部 **【全屏】**（建议同时在浏览器菜单点 **【添加到桌面】**，之后像独立 App 一样横屏全屏启动）；
 3. 建议在游戏里按 `Alt + Enter` 设为**无边框窗口**并切为**英文输入法**，最后点一次平板顶部 **【捕获鼠标】** 锁定 3D 视角即可畅玩！
 
@@ -190,6 +190,7 @@ GTA6_ViceTouch (main)
 ├── server/
 │   ├── app.py                       # 主服务端（鉴权、WHEP 代理、单控租约、看门狗）
 │   ├── auth.py                      # 6 位配对码、防爆破限流与 HttpOnly Cookie 管理
+│   ├── trusted_device.py            # 可选的本机设备绑定和直连检查
 │   ├── focus_guard.py               # Win32 前台窗口焦点保护与一键切回游戏
 │   ├── keymap.py                    # KeyboardEvent.code → Win32 硬件扫描码映射表
 │   ├── media_pipeline.py            # FFmpeg gfxcapture NVENC + MediaMTX 进程编排
@@ -230,7 +231,7 @@ GTA6_ViceTouch (main)
 <details>
 <summary><b>2. 平板按按键没反应，顶部出现黄色提示条？</b></summary>
 
-这是 **焦点保护（Focus Guard）** 生效了——说明电脑当前前台不是 `larp.exe`（防止误操作桌面或其他软件）。直接点平板黄色提示条上的 **【切回 GTA6】** 按钮即可自动置顶游戏。
+画面采集不依赖窗口焦点，但操控要求游戏在前台。点击 **切回游戏并操控**，看到切回成功后重新操作。若 Windows 拒绝切换，可在电脑或 ToDesk 激活游戏。首次按键或滚轮操作成功提交给 Windows 时，平板会提示“电脑已接收操作”。
 
 </details>
 
@@ -263,3 +264,20 @@ python -m unittest discover -s tests -v
 <sub>Built for smooth couch-gaming on Huawei MatePad · Powered by NVENC + WebRTC + Win32 SendInput</sub>
 
 </div>
+
+
+### 单台平板免码与直连检查
+
+默认使用六位配对码。可在 Windows 端为同账号的一台设备启用免码。先用 Tailscale 设备列表和本机 CLI 的 whois 核实设备归属。仅在本机创建 `runtime/trusted_device.json`，重启 Lite 生效。删除此文件并重启即可撤销。该文件不应提交到仓库。
+
+| 字段 | 取值 |
+|---|---|
+| peer_ip | 平板的 Tailscale IPv4 |
+| local_ip | 电脑的 Tailscale IPv4 |
+| stable_id | 已核实平板的 Node.StableID 字符串 |
+| user_id | Node.User 转成的十进制字符串，必须与电脑属于同一用户 |
+| cli | 电脑上受信任的 tailscale.exe 的绝对路径，建议使用 JSON 序列化生成 |
+
+使用电脑的 Tailscale IPv4 和服务端口访问。服务端检查实际连接地址、设备标识和用户身份，并将会话绑定到来源地址。使用普通局域网地址或其他设备访问仍需配对。若平板删除后重新入网或地址有变，需重新核实绑定。
+
+页面显示“当前为中继连接”或“等待平板直连”时，保持 Tailscale 在线，稍后点 **重新检查直连**。连接期间约每 0.65 秒检查一次本机状态。检测到中继、离线或状态不可用时释放按键、停止画面并断开控制。状态变化与实际停流之间有检测延迟。此设置不改变 Tailscale 的协商方式或中继节点选择，也不能保证网络路径的地理位置。

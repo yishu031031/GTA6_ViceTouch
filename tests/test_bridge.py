@@ -19,6 +19,7 @@ from server.app import DEFAULT_CONFIG_PATH, ROOT_DIR, Gta6ViceTouchLiteApp
 from server.auth import COOKIE_NAME, PairingAuthManager
 from server.keymap import KEY_MAP, is_valid_token, load_and_validate_config
 from server.media_pipeline import MediaPipelineConfig, MediaPipelineManager
+from server.trusted_device import Device, RouteCheck
 from server.win_input import INPUT, InputStateManager, SimulationBackend
 from server.ws_http import OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, compute_ws_accept
 
@@ -45,6 +46,8 @@ class MemoryStreamWriter:
         await asyncio.sleep(0)
 
     def get_extra_info(self, name: str, default=None):
+        if name == "sockname":
+            return ("100.72.140.74", 8765)
         if name == "peername":
             return self._peername
         return default
@@ -123,16 +126,18 @@ async def http_request(
     return status_code, resp_headers, cookies, resp_body
 
 
-async def ws_connect(app: Gta6ViceTouchLiteApp, path: str, cookie: str = ""):
+async def ws_connect(app: Gta6ViceTouchLiteApp, path: str, cookie: str = "", origin: str = ""):
     reader, writer, server_task = open_in_memory_connection(app)
     key = base64.b64encode(os.urandom(16)).decode("ascii")
     cookie_line = f"Cookie: {cookie}\r\n" if cookie else ""
+    origin_line = f"Origin: {origin}\r\n" if origin else ""
     req = (
         f"GET {path} HTTP/1.1\r\n"
         "Host: 100.72.140.74:8765\r\n"
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
         f"{cookie_line}"
+        f"{origin_line}"
         f"Sec-WebSocket-Key: {key}\r\n"
         "Sec-WebSocket-Version: 13\r\n\r\n"
     )
@@ -208,9 +213,9 @@ class TestCoreAndPipeline(unittest.TestCase):
         self.assertTrue(ok)
         self.assertFalse(auth.verify_and_issue_session(old, "tablet")[0])
         first_cookie = {"cookie": f"{COOKIE_NAME}={first}"}
-        self.assertTrue(auth.is_authenticated(first_cookie))
+        self.assertTrue(auth.is_authenticated(first_cookie, "tablet"))
         self.assertTrue(auth.verify_and_issue_session(auth.pairing_code, "tablet")[0])
-        self.assertFalse(auth.is_authenticated(first_cookie))
+        self.assertFalse(auth.is_authenticated(first_cookie, "tablet"))
 
     def test_focus_needs_exact_process_name(self):
         from server.focus_guard import FocusGuard
@@ -265,6 +270,84 @@ class TestLiteEndToEnd(unittest.IsolatedAsyncioTestCase):
         self.assertIn("HttpOnly", cookies[0])
         return cookies[0].split(";", 1)[0]
 
+    def _set_tablet(self):
+        self.app.server.bound_port = 8765
+        self.app.device = Device("100.82.53.40", "100.72.140.74", "test-id", "31", "mock")
+        self.app.route = RouteCheck(self.app.device)
+        self.tablet_headers = {"Origin": "http://100.72.140.74:8765", "X-ViceTouch": "device"}
+
+    def test_tablet_identity_and_route(self):
+        self._set_tablet()
+        p = {"UserID": 31, "ID": "test-id", "TailscaleIPs": ["100.82.53.40"],
+             "Online": True, "Active": True, "CurAddr": "192.0.2.33:12345", "Relay": "region"}
+        status = {"BackendState": "Running", "Self": {"UserID": 31, "Online": True,
+                  "TailscaleIPs": ["100.72.140.74"]}, "Peer": {"abc": p}}
+        classify = self.app.device.classify
+        self.assertEqual(classify(status), "direct")
+        for delta in ({"ID":"lookalike"}, {"UserID":32}, {"Online":False},
+                      {"Expired":True}, {"TailscaleIPs":["100.82.53.41"]},
+                      {"Active":False}, {"CurAddr":""}, {"PeerRelay":"relay"}):
+            with self.subTest(delta=delta):
+                self.assertNotEqual(classify({**status, "Peer":{"abc":{**p, **delta}}}), "direct")
+
+    async def test_tablet_reject_forwarding_relay_wrong_origin_and_cookie_reuse(self):
+        self._set_tablet()
+        hdrs = self.tablet_headers
+        with patch.object(Device, "local_status", return_value="relay"):
+            status, _, _, body = await http_request(self.app, "GET", "/api/auth/status")
+            self.assertEqual(json.loads(body)["deviceRoute"], "relay")
+            for path in ("/api/auth/device", "/api/auth/pair"):
+                status, _, cookies, _ = await http_request(self.app, "POST", path,
+                                                           b'{"code":"654321"}', hdrs)
+                self.assertEqual((status,cookies), (403,[]))
+            self.assertFalse(self.app.media.status()["active"])
+        with patch.object(Device, "local_status", return_value="direct"):
+            for headers in ({}, {"Origin":hdrs["Origin"]}, {**hdrs,"Origin":"http://other.invalid"},
+                            {**hdrs,"Host":"other.invalid","Origin":"http://other.invalid"}):
+                code, *_ = await http_request(self.app, "POST", "/api/auth/device", headers=headers)
+                self.assertGreaterEqual(code,400)
+            self.app.device = Device("100.82.53.41", "100.72.140.74", "abc", "31", "mock")
+            code, _, cookies, _ = await http_request(self.app, "POST", "/api/auth/device",
+                headers={**hdrs,"X-Forwarded-For":"100.82.53.41"})
+            self.assertEqual((code,cookies),(401,[]))
+
+    async def test_tablet_auto_session_wheel_and_relay_cutoff(self):
+        self._set_tablet()
+        hdrs = self.tablet_headers
+        with patch.object(Device, "local_status", return_value="direct") as read:
+            code, _, cookies, _ = await http_request(self.app, "POST", "/api/auth/device", headers=hdrs)
+            self.assertEqual(code,200)
+            cookie = cookies[0].split(";",1)[0]
+            self.assertFalse(self.app.auth.is_authenticated({"cookie":cookie}, "100.82.53.41"))
+            self.assertEqual(self.app.auth.pairing_code,"654321")
+            status, _, _, r, w, task = await ws_connect(self.app, "/ws/input", cookie, hdrs["Origin"])
+            self.assertEqual(status,101)
+            await read_server_frame(r)
+            for data in (b'{"t":"wh","d":-1}', b'{"t":"kd","c":"KeyW"}'):
+                w.write(encode_masked_client_frame(OP_TEXT, data))
+            _, ack = await read_server_frame(r)
+            self.assertEqual(json.loads(ack)["t"], "input_ok")
+            await asyncio.sleep(0.05)
+            self.assertTrue(self.app.input_state.has_active_inputs)
+            self.assertTrue(any(e.kind == "wheel" and e.detail["steps"] == -1
+                                for e in self.app.backend.events))
+            self.app.media._active = True
+            read.return_value = "relay"
+            op, close = await read_server_frame(r)
+            self.assertEqual((op,int.from_bytes(close[:2],"big")), (OP_CLOSE,4004))
+            w.close()
+            await asyncio.wait_for(task, 2)
+            self.assertIsNone(self.app.active_ws)
+            self.assertFalse(self.app.input_state.has_active_inputs)
+            self.assertFalse(self.app.media.status()["active"])
+            status, *_ = await http_request(self.app,"POST","/api/webrtc/whep",
+                                            b"test", {**hdrs, "Cookie":cookie})
+            self.assertEqual(status,403)
+            status, _, _, _, w, task = await ws_connect(self.app,"/ws/input",cookie,hdrs["Origin"])
+            self.assertEqual(status,401)
+            w.close()
+            await task
+
     async def test_auth_protects_api_whep_and_ws(self):
         # Unauthenticated requests must be rejected
         for method, path in [
@@ -311,6 +394,9 @@ class TestLiteEndToEnd(unittest.IsolatedAsyncioTestCase):
         await writer.drain()
         await asyncio.sleep(0.06)
         self.assertEqual(self.app.input_state.pressed_keys, {"KeyW"})
+
+        _, raw = await read_server_frame(reader)
+        self.assertEqual(json.loads(raw)["t"], "input_ok")
 
         # Simulate alt-tabbing to explorer.exe -> Focus Guard must release KeyW and notify client!
         self.app.focus_guard.set_simulated_focus(False, "explorer.exe", "Desktop")

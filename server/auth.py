@@ -25,7 +25,7 @@ class PairingAuthManager:
         self.pairing_code = pairing_code or f"{secrets.randbelow(1_000_000):06d}"
         self.code_file = code_file
         self.max_attempts_per_min = max_attempts_per_min
-        self._sessions: Set[str] = set()
+        self._sessions: Dict[str, str] = {}
         self._used_codes: Set[str] = set()
         self._failed_attempts: Dict[str, Deque[float]] = {}
         self._write_code()
@@ -47,12 +47,12 @@ class PairingAuthManager:
         morsel = jar.get(COOKIE_NAME)
         return morsel.value if morsel else None
 
-    def is_authenticated(self, headers: Dict[str, str]) -> bool:
+    def is_authenticated(self, headers: Dict[str, str], client_ip: str) -> bool:
         token = self.extract_session_token(headers)
         if not token or not token.isascii():
             return False
         for valid in self._sessions:
-            if hmac.compare_digest(token, valid):
+            if hmac.compare_digest(token, valid) and self._sessions[valid] == client_ip:
                 return True
         return False
 
@@ -78,16 +78,19 @@ class PairingAuthManager:
         while self.pairing_code in self._used_codes:
             self.pairing_code = f"{secrets.randbelow(1_000_000):06d}"
         self._write_code()
+        return True, "配对成功", self.issue_session(client_ip)
+
+    def issue_session(self, client_ip: str) -> str:
         # Only the latest paired tablet can use the keyboard and video.
         self._sessions.clear()
         token = secrets.token_urlsafe(32)
-        self._sessions.add(token)
-        return True, "配对成功", token
+        self._sessions[token] = client_ip
+        return token
 
     def revoke_session(self, headers: Dict[str, str]) -> None:
         token = self.extract_session_token(headers)
         if token:
-            self._sessions.discard(token)
+            self._sessions.pop(token, None)
 
     def make_set_cookie(self, token: str, max_age: int = 86400 * 7) -> str:
         return f"{COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"

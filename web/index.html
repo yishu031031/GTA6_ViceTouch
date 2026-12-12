@@ -13,7 +13,12 @@
 <body>
   <!-- Pairing Authentication Gate (no token in URL) -->
   <div id="pairGate">
-    <div class="pair-card">
+    <div class="pair-card" id="deviceCard">
+      <h1 id="deviceTitle">正在确认设备连接</h1>
+      <p id="deviceHint" role="status">正在检查平板与电脑的连接方式…</p>
+      <button id="btnDeviceRetry" class="bar-btn mode-active">重新检查直连</button>
+    </div>
+    <div class="pair-card" id="pinCard" hidden>
       <h1>GTA6 ViceTouch Lite</h1>
       <p>输入电脑上的 6 位配对码，每次配对后更新。<br>在 Lite 目录的 <code>runtime/pairing_code.txt</code> 中查看。</p>
       <div class="pin-display" id="pinDisplay">______</div>
@@ -82,7 +87,7 @@
   <!-- Focus Guard Warning Banner -->
   <div id="focusBanner">
     <span id="focusText">游戏窗口未聚焦，已自动暂停按键注入</span>
-    <button class="bar-btn mode-active" id="btnFocusGame">切回 GTA6</button>
+    <button class="bar-btn mode-active" id="btnFocusGame">切回游戏并操控</button>
   </div>
 
   <div id="activeKeysBar"></div>
