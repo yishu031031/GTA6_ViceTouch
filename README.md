@@ -1,32 +1,227 @@
-# GTA6 · ViceTouch Lite（华为 MatePad HarmonyOS 5.1 极简流畅版）
+<div align="center">
 
-专注单一目标：**让华为 MatePad（HarmonyOS 5.1）全屏流畅游玩 Windows 电脑上的 GTA6（LarpCity Classic PC）**。
+![GTA6 ViceTouch Lite](docs/banner.svg)
 
-## 技术路线
-```text
-LarpCity 游戏窗口 (2560×1440)
-  ↓ FFmpeg 9.0.2 gfxcapture (上限 60fps，缩放至 1280×720)
-  ↓ RTX 5060 Ti h264_nvenc (P2 / ULL / 4Mbps / B帧=0 / GOP=30 / 30fps)
-  ↓ MediaMTX (RTSP & WebRTC HTTP 仅绑定 127.0.0.1，ICE 端口 8189)
-  ↓ Python 服务端鉴权 WHEP 代理 (:8765) + SendInput + 焦点保护
-  ↓ 华为 MatePad 浏览器原生 <video> WebRTC 硬件解码 + 半透明双指触控叠层
+<br/>
+
+**专为华为 MatePad（HarmonyOS 5.1）打造的 GTA6（LarpCity Classic PC）全屏低延迟画面直推与多点触控虚拟键鼠**
+
+[![Branch](https://img.shields.io/badge/Branch-vice--touch--lite-ff4d94?style=for-the-badge)](https://github.com/yishu031031/GTA6_ViceTouch/tree/vice-touch-lite)
+[![Video](https://img.shields.io/badge/NVENC-H.264_WebRTC_720p30-2ee6c5?style=for-the-badge&logo=nvidia&logoColor=white)](#二低延迟硬件编码管线)
+[![Input](https://img.shields.io/badge/Input-Win32_SendInput_45_Actions-ffb02e?style=for-the-badge)](#三双指流畅操控设计)
+[![Client](https://img.shields.io/badge/Client-MatePad_HarmonyOS_5.1_PWA-4cc9f0?style=for-the-badge)](#五快速开始3-步开玩)
+[![Deps](https://img.shields.io/badge/Python_Core-Zero_Third--Party_Deps-8b5cf6?style=for-the-badge)](#六项目结构)
+
+<p>
+  <a href="#一为什么做-vicetouch-lite">核心特性</a> ·
+  <a href="#二低延迟硬件编码管线">架构与参数</a> ·
+  <a href="#三双指流畅操控设计">双指手感</a> ·
+  <a href="#四安全与防误触设计">安全机制</a> ·
+  <a href="#五快速开始3-步开玩">快速开始</a> ·
+  <a href="#七常见问题排查">常见问题</a>
+</p>
+
+</div>
+
+---
+
+## 一、为什么做 ViceTouch Lite？
+
+在 **HarmonyOS 5.x（纯血鸿蒙）** 的华为 MatePad 上，跨应用透明全局悬浮窗（`SYSTEM_FLOAT_WINDOW`）属于受限 ACL 权限，无法直接在 ToDesk 上方叠加透明多点触控按键；而传统 CPU 截屏压 JPEG 又会抢占 PC 游戏帧率并撑爆带宽。
+
+**ViceTouch Lite** 采用一条极简、实机验证过的硬核路线：
+
+> **RTX 独立硬件编码（NVENC）+ MediaMTX WebRTC 原生 `<video>` 硬解 + 半透明多点触控叠层一体化全屏**
+
+| 维度 | 传统远程 / CPU 推流 | ViceTouch Lite |
+| :--- | :--- | :--- |
+| **平板画面体验** | 分屏缩小画面，无法透明叠层 | **全屏原生 `<video>` 硬解 + 半透明手游按键** |
+| **电脑性能开销** | CPU 缩放 + JPEG 压图，拖慢游戏帧率 | **`gfxcapture` 锁窗口 + RTX `h264_nvenc`，几乎不抢 3D 渲染** |
+| **网络带宽需求** | 720p JPEG 需 15–25 Mbps | **H.264 4 Mbps（局域网 & Tailscale 均流畅）** |
+| **多指游戏操作** | 单指模拟鼠标，无法同时开车+看视角 | **全多点触控 + 自动冲刺 + 油门滑视角/定速巡航** |
+| **电脑操作安全** | 裸奔端口 / 切出游戏乱点桌面 | **6 位一次性配对码 + `HttpOnly` Cookie + 前台窗口焦点保护** |
+
+---
+
+## 二、低延迟硬件编码管线
+
+```mermaid
+flowchart LR
+    G["🎮 GTA6 · LarpCity<br/>2560×1440 (Session 1)"] -->|gfxcapture 窗口采集<br/>上限 60fps| F["⚡ FFmpeg 9.0.2<br/>缩放 1280×720<br/>h264_nvenc P2 ULL 4M"]
+    F -->|RTSP TCP<br/>127.0.0.1:8554| M["📡 MediaMTX<br/>HTTP 仅绑 127.0.0.1:8889<br/>ICE UDP/TCP :8189"]
+    M <-->|鉴权 WHEP 代理| S["🛡️ ViceTouch Lite Server<br/>:8765 · Python Stdlib<br/>PIN Cookie + Focus Guard"]
+    S -->|Win32 SendInput<br/>硬件扫描码 + 相对鼠标| G
+    S <-->|WebSocket 键鼠<br/>+ WHEP 信令| P["📱 华为 MatePad<br/>HarmonyOS 5.1 浏览器<br/>全屏 WebRTC + 多点触控"]
+    M -.->|WebRTC H.264 媒体流<br/>UDP/TCP :8189| P
+
+    style G fill:#16243a,stroke:#ff4d94,color:#eef6ff
+    style F fill:#142838,stroke:#2ee6c5,color:#eef6ff
+    style M fill:#1b1f3a,stroke:#8b5cf6,color:#eef6ff
+    style S fill:#1d2a38,stroke:#ffb02e,color:#eef6ff
+    style P fill:#102a2e,stroke:#2ee6c5,color:#eef6ff
 ```
 
-## 核心亮点
-1. **硬件编码零 CPU 压图**：直接复用系统已有 `imageio_ffmpeg` 9.0.2 的 `gfxcapture` + `h264_nvenc`，对 98% 负载的 3D 渲染影响极小，码率仅 **4 Mbps**。
-2. **安全配对 + 焦点保护 + 防卡键**：
-   - 启动生成 **6 位一次性配对码**（不出现在 URL 中），认证后通过 `HttpOnly` Cookie 同时保护 WebRTC 视频信令与 `/ws/input` 键鼠通道；
-   - **单一活跃控制器租约**：新设备接入自动释放旧端按键，防止多端冲突；
-   - **焦点保护（Focus Guard）**：仅当 `larp.exe` 在前台时注入按键，切出游戏立即停控并释放全部按键，平板顶部支持一键「切回 GTA6」；
-   - 断线、切后台、切换模式或 2.5 秒失联自动松开全部按键。
-3. **双指流畅操作（HarmonyOS 5.1 适配）**：
-   - 步行左摇杆外推到底 **自动冲刺（Shift）**；
-   - 驾驶 **油门（W）按住可直接拖动转视角**，向上滑出即可 **定速巡航锁定**（点油门或踩刹车解除）；
-   - 左右边缘预留安全边距防止触发鸿蒙侧滑返回，控件采用 `vmin` 响应式缩放不重叠；
-   - 仍保留顶部「画面:开 / 纯控模式」一键切换（随时停流零开销配合 ToDesk）。
+### 实机验证首版推流参数（RTX 5060 Ti 实测）
 
-## 启动步骤（务必在游戏所在的 Windows 交互式桌面会话运行）
-1. 放行 Windows 防火墙端口：`TCP 8765` 与 `UDP/TCP 8189`；
-2. 双击 [`start_windows.bat`](start_windows.bat)（首次自动下载单文件 `bin/mediamtx.exe` 并自动发现本机 FFmpeg 9.0.2）；
-3. 查看控制台打印的 **6 位配对码** 与直连地址（如 `http://100.72.140.74:8765`）；
-4. 在华为 MatePad 浏览器打开该地址 → 输入 6 位配对码 → 点击顶部 **【全屏】** → 点击 **【捕获鼠标】** 即可流畅开玩！
+| 参数项 | 推荐配置 | 说明 |
+| :--- | :--- | :--- |
+| **采集源** | `gfxcapture`（`window_exe=(?i)^larp\.exe$`） | 精准锁定游戏窗口，避免桌面隐私画面泄露 |
+| **采集上限 / 输出帧率** | `60 FPS` 采集上限 → `30 FPS` 输出 | 贴合实机游戏帧率，稳定流畅不抖动 |
+| **分辨率 / 码率** | `1280×720` · `4 Mbps` CBR | 清晰度与低延迟的最佳平衡点 |
+| **编码器参数** | `h264_nvenc` · `preset=p2` · `tune=ull` · `bf=0` · `g=30` · `zerolatency=1` | 零 B 帧缓冲，专为交互式游戏打造 |
+| **MediaMTX 传输** | `UDP + TCP :8189` + 自动注入 Tailscale / LAN IP | 局域网与 Tailscale 均可自动完成 ICE 建链 |
+
+---
+
+## 三、双指流畅操控设计
+
+完整加载 [`config/GTA6-LarpCity-Classic.json`](config/GTA6-LarpCity-Classic.json) 全部 **45 项 Classic PC 键鼠映射**（单一配置源），针对 MatePad 触控屏做了深度人机优化：
+
+* **🏃 步行模式（两根大拇指搞定跑、跳、瞄、打）**
+  * **左摇杆外推自动冲刺**：推到底（>84% 半径）自动叠加 `Shift` 冲刺，回拉平滑松开，省出一根手指；
+  * **射击 / 瞄准按住同时滑视角**：按住 `射击(LMB)` 或 `瞄准(RMB)` 不松手，拖动同一根拇指即可微调准星；
+  * **武器轮盘与组合键**：按住 `武器轮盘(Tab)` 滑动选枪，独立 `换分页(Tab+Q)`、`滚轮▲/▼` 切物。
+* **🚗 驾驶模式（双指边开车边环顾风景）**
+  * **左手 `A / D` 独立转向摇杆** + 摩托车 `前倾(Shift)` / `后倾(Ctrl)`；
+  * **右手 `油门(W)` 集成双绝技**：
+    * 按住油门直接**左右拖动即可转动视角**；
+    * 按住油门**向上滑出即锁定定速巡航**（再点油门或踩 `刹车(S)` 秒解除）；
+  * 独立 `刹车/倒车(S)`、`手刹(Space)`、`上下车(F)`、`向后看(C)`、`鸣笛(G)`、`电台(Q)`、`车灯(H)`。
+* **✈️ 飞行与解谜模式**
+  * 左下 `WASD`（升降/偏航）+ 右下 `IJKL`（俯仰/滚转）双摇杆；
+  * 内置 `解谜左摇杆(侧键4+滑)` 与 `解谜右摇杆(R+滑)` 专属拖动触控板。
+* **📱 HarmonyOS 5.1 专项适配**
+  * 左右边缘自动预留安全边距，**防止拉摇杆时误触发鸿蒙侧滑返回手势**；
+  * 全控件基于 `vmin` 响应式缩放，横屏全屏与分屏均不重叠；
+  * 顶部一键切换 **【画面:开 / 纯控模式】**（关闭画面即停止电脑采集，零开销配合 ToDesk 分屏）；
+  * 设置内支持一键开启 **右侧 `IJKL` 备用镜头摇杆**。
+
+---
+
+## 四、安全与防误触设计
+
+1. **6 位一次性配对码（无 URL Token 泄露）**
+   * 服务启动随机生成 6 位数字配对码（带每分钟 8 次防爆破限流），平板打开页面手动输入配对，颁发 `HttpOnly; SameSite=Lax` Session Cookie；
+   * MediaMTX 的 RTSP(`8554`) 与 HTTP(`8889`) **仅监听 `127.0.0.1`**，所有 API、WebRTC WHEP 信令与 `/ws/input` 全部强制校验 Cookie，未配对设备无法偷看画面或控制电脑。
+2. **游戏窗口焦点保护（Focus Guard）**
+   * Windows 注入前实时校验前台进程是否为 `larp.exe`；一旦切出游戏（例如弹回桌面或聊天窗口），**自动暂停按键注入并释放全部已按下按键**；
+   * 平板顶栏会弹出黄色提醒，点击 **【切回 GTA6】** 即可远程置顶游戏窗口。
+3. **单一控制权租约 + 多重防卡键**
+   * 新设备接管控制权时自动释放旧连接按键，杜绝多标签页冲突；
+   * 切换模式、浏览器切后台、断线或 2.5 秒心跳超时均自动触发全键安全释放。
+
+---
+
+## 五、快速开始（3 步开玩）
+
+### 第 1 步：在 Windows 电脑准备环境
+* 确保已安装 Python 3.10+（推荐 Miniconda；自动复用 `imageio_ffmpeg` 内置的 FFmpeg 9.0.2 或系统 PATH 中的 FFmpeg 9+）；
+* 克隆 `vice-touch-lite` 分支到独立目录：
+  ```bash
+  git clone -b vice-touch-lite https://github.com/yishu031031/GTA6_ViceTouch.git GTA6_ViceTouch_Lite
+  cd GTA6_ViceTouch_Lite
+  ```
+* 放行 Windows 入站防火墙端口：**`TCP 8765`**（网页与键鼠）和 **`UDP/TCP 8189`**（WebRTC 媒体流）。
+
+### 第 2 步：在游戏所在的交互式桌面（Session 1）启动服务
+> ⚠️ **重要**：请直接在本机桌面（或交互式桌面会话 Session 1）运行，切勿在无桌面的纯 SSH Session 0 中直接拉起，否则无法捕获窗口或注入输入。
+
+双击运行：
+```bat
+start_windows.bat
+```
+首次运行会自动准备 `bin\mediamtx.exe`，控制台将打印 **6 位配对码** 与直连地址：
+```text
+>>> 一次性配对码 (PIN):  955085  <<<
+  -> http://192.168.x.x:8765 (局域网，推荐最低延迟)
+  -> http://100.x.y.z:8765   (Tailscale 异地直连)
+```
+
+### 第 3 步：在华为 MatePad（HarmonyOS 5.1）全屏开玩
+1. 用华为自带浏览器打开上方地址，输入 **6 位配对码**；
+2. 点击顶部 **【全屏】**（建议同时在浏览器菜单点 **【添加到桌面】**，之后像独立 App 一样横屏全屏启动）；
+3. 建议在游戏里按 `Alt + Enter` 设为**无边框窗口**并切为**英文输入法**，最后点一次平板顶部 **【捕获鼠标】** 锁定 3D 视角即可畅玩！
+
+---
+
+## 六、项目结构
+
+```text
+GTA6_ViceTouch (branch: vice-touch-lite)
+├── config/
+│   ├── GTA6-LarpCity-Classic.json   # 45 项 Classic PC 键鼠单一配置源
+│   └── GTA6-LarpCity-Classic.html   # 键鼠速查表（平板菜单内可直接查阅）
+├── docs/
+│   └── banner.svg                   # 项目霓虹主题横幅
+├── server/
+│   ├── app.py                       # 主服务端（鉴权、WHEP 代理、单控租约、看门狗）
+│   ├── auth.py                      # 6 位配对码、防爆破限流与 HttpOnly Cookie 管理
+│   ├── focus_guard.py               # Win32 前台窗口焦点保护与一键切回游戏
+│   ├── keymap.py                    # KeyboardEvent.code → Win32 硬件扫描码映射表
+│   ├── media_pipeline.py            # FFmpeg gfxcapture NVENC + MediaMTX 进程编排
+│   ├── win_input.py                 # Win32 SendInput 硬件扫描码注入与防卡键状态机
+│   └── ws_http.py                   # 零第三方依赖 asyncio HTTP/1.1 + RFC6455 WebSocket
+├── web/
+│   ├── index.html                   # MatePad PWA 页面（配对页 + WebRTC + 叠层 HUD）
+│   ├── styles.css                   # 响应式 vmin 玻璃态样式 + 鸿蒙边缘安全区
+│   ├── app.js                       # WebRTC 播放器、多点触控、自动冲刺、油门巡航
+│   ├── manifest.webmanifest         # PWA 横屏全屏安装清单
+│   └── icon.svg                     # 桌面快捷方式图标
+├── tests/
+│   └── test_bridge.py               # 单元测试 + 鉴权/焦点保护/WebSocket 端到端测试
+└── start_windows.bat                # Windows 交互桌面一键启动脚本
+```
+
+### 分支说明
+* `vice-touch-lite`（当前分支）：极简流畅版，采用 **NVENC + gfxcapture + MediaMTX WebRTC + 配对鉴权 + 焦点保护**。
+* `main`：初代原型版（轻量 JPEG 画面直推 + 键鼠控制）。
+
+---
+
+## 七、常见问题排查
+
+<details>
+<summary><b>1. 画面一直停在“连接中”或显示黑屏？</b></summary>
+
+1. 确认服务是在 **Windows 交互式桌面 Session 1** 运行（而非 SSH Session 0）。
+2. 确认 Windows 防火墙已放行 **UDP/TCP `8189`**（WebRTC 媒体端口）和 **TCP `8765`**。
+3. 确认游戏 `larp.exe` 已启动且处于窗口/无边框窗口模式；查看 `runtime/ffmpeg.log` 和 `runtime/mediamtx.log` 获取实时日志。
+
+</details>
+
+<details>
+<summary><b>2. 平板按按键没反应，顶部出现黄色提示条？</b></summary>
+
+这是 **焦点保护（Focus Guard）** 生效了——说明电脑当前前台不是 `larp.exe`（防止误操作桌面或其他软件）。直接点平板黄色提示条上的 **【切回 GTA6】** 按钮即可自动置顶游戏。
+
+</details>
+
+<details>
+<summary><b>3. 右半屏滑动无法转动 3D 视角？</b></summary>
+
+1. 进入游戏画面后，先点一次顶部 **【捕获鼠标】**（单击游戏窗口中心让 LarpCity 捕获光标）。
+2. 如误按 `F10` 打开了设置菜单释放了鼠标，再点一次菜单里的 `F10` 关闭即可。
+3. 也可在平板 **【设置】** 中开启 **【备用右侧 IJKL 镜头摇杆】** 兜底。
+
+</details>
+
+<details>
+<summary><b>4. 走 Tailscale 时感觉延迟较高？</b></summary>
+
+如果电脑与 MatePad 在同一个家庭 Wi-Fi 下，**优先访问局域网 IP（如 `http://192.168.x.x:8765`）**；外出走 Tailscale 时若经过 DERP 中继，延迟取决于中继节点质量。
+
+</details>
+
+---
+
+<div align="center">
+
+**运行自动化测试**
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+<sub>Built for smooth couch-gaming on Huawei MatePad · Powered by NVENC + WebRTC + Win32 SendInput</sub>
+
+</div>
