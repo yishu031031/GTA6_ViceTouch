@@ -7,25 +7,58 @@
 **专为华为 MatePad（HarmonyOS 5.1）打造的 GTA6（LarpCity Classic PC）全屏低延迟画面直推与多点触控虚拟键鼠**
 
 [![Release](https://img.shields.io/badge/GTA6-ViceTouch_Lite-ff4d94?style=for-the-badge)](https://github.com/yishu031031/GTA6_ViceTouch)
-[![Video](https://img.shields.io/badge/NVENC-H.264_WebRTC_720p30-2ee6c5?style=for-the-badge&logo=nvidia&logoColor=white)](#二低延迟硬件编码管线)
-[![Input](https://img.shields.io/badge/Input-Win32_SendInput_45_Actions-ffb02e?style=for-the-badge)](#三双指流畅操控设计)
-[![Client](https://img.shields.io/badge/Client-MatePad_HarmonyOS_5.1_PWA-4cc9f0?style=for-the-badge)](#五快速开始3-步开玩)
-[![Deps](https://img.shields.io/badge/Python_Core-Zero_Third--Party_Deps-8b5cf6?style=for-the-badge)](#六项目结构)
+[![Video](https://img.shields.io/badge/NVENC-H.264_WebRTC_720p30-2ee6c5?style=for-the-badge&logo=nvidia&logoColor=white)](#三低延迟硬件编码管线)
+[![Input](https://img.shields.io/badge/Input-Win32_SendInput_45_Actions-ffb02e?style=for-the-badge)](#四双指流畅操控设计)
+[![Client](https://img.shields.io/badge/Client-MatePad_HarmonyOS_5.1_PWA-4cc9f0?style=for-the-badge)](#六快速开始3-步开玩)
+[![Deps](https://img.shields.io/badge/Python_Core-Zero_Third--Party_Deps-8b5cf6?style=for-the-badge)](#七项目结构)
 
 <p>
-  <a href="#一为什么做-vicetouch-lite">核心特性</a> ·
-  <a href="#二低延迟硬件编码管线">架构与参数</a> ·
-  <a href="#三双指流畅操控设计">双指手感</a> ·
-  <a href="#四安全与防误触设计">安全机制</a> ·
-  <a href="#五快速开始3-步开玩">快速开始</a> ·
-  <a href="#七常见问题排查">常见问题</a>
+  <a href="#一视觉效果与三大模式">视觉效果</a> ·
+  <a href="#二为什么做-vicetouch-lite">核心特性</a> ·
+  <a href="#三低延迟硬件编码管线">架构与参数</a> ·
+  <a href="#四双指流畅操控设计">双指手感</a> ·
+  <a href="#五安全与防误触设计">安全机制</a> ·
+  <a href="#六快速开始3-步开玩">快速开始</a> ·
+  <a href="#八常见问题排查">常见问题</a>
 </p>
+
+<br/>
+
+<img src="docs/images/hero-showcase.jpg" alt="GTA6 ViceTouch on MatePad" width="960"/>
 
 </div>
 
 ---
 
-## 一、为什么做 ViceTouch Lite？
+## 一、视觉效果与三大模式
+
+> 一键切换 **步行 / 驾驶 / 飞行** 三套专属半透明玻璃态触控界面，原生 `<video>` WebRTC 铺满整块 MatePad 屏幕。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/mode-onfoot.jpg" alt="步行与动作模式" width="100%"/><br/>
+      <b>🏃 步行与动作模式（On-Foot）</b><br/>
+      <sub>左下 WASD 摇杆 + 外环自动冲刺 · 右侧射击/瞄准按住同时滑动微调准星</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/mode-driving.jpg" alt="驾车与骑行模式" width="100%"/><br/>
+      <b>🚗 驾车与骑行模式（Driving）</b><br/>
+      <sub>左下 A/D 横向转向 · 右下油门按住滑视角 + 上滑锁定定速巡航 · 独立刹车/手刹</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/mode-flight.jpg" alt="飞行与解谜模式" width="76%"/><br/>
+      <b>✈️ 飞行与解谜模式（Flight &amp; Puzzle）</b><br/>
+      <sub>左下 WASD（升降/偏航）+ 右下 IJKL（俯仰/滚转）双摇杆 · 顶部起落架与飞行动作</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 二、为什么做 ViceTouch Lite？
 
 在 **HarmonyOS 5.x（纯血鸿蒙）** 的华为 MatePad 上，跨应用透明全局悬浮窗（`SYSTEM_FLOAT_WINDOW`）属于受限 ACL 权限，无法直接在 ToDesk 上方叠加透明多点触控按键；而传统 CPU 截屏压 JPEG 又会抢占 PC 游戏帧率并撑爆带宽。
 
@@ -43,7 +76,7 @@
 
 ---
 
-## 二、低延迟硬件编码管线
+## 三、低延迟硬件编码管线
 
 ```mermaid
 flowchart LR
@@ -73,7 +106,7 @@ flowchart LR
 
 ---
 
-## 三、双指流畅操控设计
+## 四、双指流畅操控设计
 
 完整加载 [`config/GTA6-LarpCity-Classic.json`](config/GTA6-LarpCity-Classic.json) 全部 **45 项 Classic PC 键鼠映射**（单一配置源），针对 MatePad 触控屏做了深度人机优化：
 
@@ -98,7 +131,7 @@ flowchart LR
 
 ---
 
-## 四、安全与防误触设计
+## 五、安全与防误触设计
 
 1. **6 位一次性配对码（无 URL Token 泄露）**
    * 服务启动随机生成 6 位数字配对码（带每分钟 8 次防爆破限流），平板打开页面手动输入配对，颁发 `HttpOnly; SameSite=Lax` Session Cookie；
@@ -112,7 +145,7 @@ flowchart LR
 
 ---
 
-## 五、快速开始（3 步开玩）
+## 六、快速开始（3 步开玩）
 
 ### 第 1 步：在 Windows 电脑准备环境
 * 确保已安装 Python 3.10+（推荐 Miniconda；自动复用 `imageio_ffmpeg` 内置的 FFmpeg 9.0.2 或系统 PATH 中的 FFmpeg 9+）；
@@ -144,7 +177,7 @@ start_windows.bat
 
 ---
 
-## 六、项目结构
+## 七、项目结构
 
 ```text
 GTA6_ViceTouch (main)
@@ -152,7 +185,8 @@ GTA6_ViceTouch (main)
 │   ├── GTA6-LarpCity-Classic.json   # 45 项 Classic PC 键鼠单一配置源
 │   └── GTA6-LarpCity-Classic.html   # 键鼠速查表（平板菜单内可直接查阅）
 ├── docs/
-│   └── banner.svg                   # 项目霓虹主题横幅
+│   ├── banner.svg                   # 项目霓虹主题横幅
+│   └── images/                      # 主视觉图与步行/驾驶/飞行三大模式展示图
 ├── server/
 │   ├── app.py                       # 主服务端（鉴权、WHEP 代理、单控租约、看门狗）
 │   ├── auth.py                      # 6 位配对码、防爆破限流与 HttpOnly Cookie 管理
@@ -174,7 +208,7 @@ GTA6_ViceTouch (main)
 
 ---
 
-## 七、常见问题排查
+## 八、常见问题排查
 
 <details>
 <summary><b>1. 画面一直停在“连接中”或显示黑屏？</b></summary>
