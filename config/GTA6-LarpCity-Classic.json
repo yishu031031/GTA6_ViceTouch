@@ -1,0 +1,522 @@
+{
+  "name": "GTA6 • LarpCity Classic PC",
+  "version": 1,
+  "source": {
+    "runtime": "LarpCity v1.3.1-rc.4",
+    "profile": "classic",
+    "gameBuild": "1.0.2.1",
+    "keyboardDriving": true,
+    "mouseSensitivity": 1,
+    "invertY": false,
+    "guide": "https://github.com/larpcity/larp/blob/68ab8ca4225e43c7211ad1c96bd2a43694b760ef/docs/controls-and-input.md",
+    "preset": "https://github.com/larpcity/larp/blob/68ab8ca4225e43c7211ad1c96bd2a43694b760ef/crates/larp-hle/src/modules/gameinput/mouse.rs#L1646-L1704"
+  },
+  "format": {
+    "purpose": "供虚拟键鼠开发参考，非 ToDesk 导入格式。按键来自 Classic PC，触控手势为设计建议。",
+    "inputs": "外层数组按动作标签顺序一一对应，每个内层数组为单个键或同时使用的组合。alternatives 为对应的可选替代键。",
+    "keyboard": "KeyboardEvent.code",
+    "pointer": {
+      "mouseDelta": "相对鼠标位移 dx,dy",
+      "mouseLeft": "左键",
+      "mouseRight": "右键",
+      "mouseMiddle": "中键",
+      "mouseBack": "侧键4",
+      "mouseForward": "侧键5",
+      "wheelUp": "滚轮上",
+      "wheelDown": "滚轮下"
+    },
+    "behavior": {
+      "hold": "触碰时按下，抬指时释放，可与其他输入并用",
+      "button": "按下与释放分开发送，按游戏需求点按或长按",
+      "stick": "上、左、下、右，允许斜向组合，回中松开",
+      "relative": "手指移动时发送增量，重新落指时重置参考点",
+      "chord": "先按住第一个键，再点按第二个键",
+      "drag": "按住第一个键时发送相对位移，抬指释放",
+      "scroll": "按滚轮刻度触发"
+    },
+    "safety": "切换布局、取消触摸、失焦或断线时释放所有仍按下的虚拟键和鼠标键。"
+  },
+  "modes": [
+    {
+      "id": "onFoot",
+      "title": "步行与动作",
+      "actions": [
+        {
+          "action": "move",
+          "label": "前进 / 左移 / 后退 / 右移",
+          "inputs": [
+            ["KeyW"],
+            ["KeyA"],
+            ["KeyS"],
+            ["KeyD"]
+          ],
+          "behavior": "stick",
+          "note": "左摇杆，斜向同时按两键"
+        },
+        {
+          "action": "look",
+          "label": "转动视角",
+          "inputs": [
+            ["mouseDelta"]
+          ],
+          "behavior": "relative",
+          "note": "右侧拖动，抬指后停止发送位移"
+        },
+        {
+          "action": "sprint",
+          "label": "冲刺",
+          "inputs": [
+            ["ShiftLeft"]
+          ],
+          "behavior": "hold",
+          "note": "可与移动同时按下"
+        },
+        {
+          "action": "walk",
+          "label": "慢走",
+          "inputs": [
+            ["KeyG"]
+          ],
+          "behavior": "hold",
+          "note": "与移动一起使用"
+        },
+        {
+          "action": "jump",
+          "label": "跳跃 / 攀爬",
+          "inputs": [
+            ["Space"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "crouch",
+          "label": "蹲下 / 换弹",
+          "inputs": [
+            ["ControlLeft"]
+          ],
+          "behavior": "button",
+          "note": "具体动作取决于场景"
+        },
+        {
+          "action": "interact",
+          "label": "互动 / 上车",
+          "inputs": [
+            ["KeyF"]
+          ],
+          "alternatives": [
+            ["KeyE"]
+          ],
+          "behavior": "button",
+          "note": "按游戏提示选择点按或长按"
+        },
+        {
+          "action": "cover",
+          "label": "进入掩体",
+          "inputs": [
+            ["KeyQ"]
+          ],
+          "alternatives": [
+            ["mouseMiddle"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "aim",
+          "label": "瞄准",
+          "inputs": [
+            ["mouseRight"]
+          ],
+          "alternatives": [
+            ["KeyZ"]
+          ],
+          "behavior": "hold",
+          "note": "按住时允许继续滑动视角"
+        },
+        {
+          "action": "fire",
+          "label": "射击",
+          "inputs": [
+            ["mouseLeft"]
+          ],
+          "alternatives": [
+            ["KeyX"]
+          ],
+          "behavior": "button",
+          "note": "支持点按和持续按住"
+        },
+        {
+          "action": "melee",
+          "label": "近战",
+          "inputs": [
+            ["KeyB"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "wheel",
+          "label": "物品 / 武器轮盘",
+          "inputs": [
+            ["Tab"]
+          ],
+          "behavior": "hold",
+          "note": "按住并滑动选择，松开结束"
+        },
+        {
+          "action": "panel",
+          "label": "切换轮盘分页",
+          "inputs": [
+            ["Tab", "mouseMiddle"]
+          ],
+          "alternatives": [
+            ["Tab", "KeyQ"]
+          ],
+          "behavior": "chord",
+          "note": "按住 Tab 时点中键"
+        },
+        {
+          "action": "cycle",
+          "label": "轮换物品",
+          "inputs": [
+            ["wheelUp"],
+            ["wheelDown"]
+          ],
+          "behavior": "scroll",
+          "note": "滚轮按格发送"
+        },
+        {
+          "action": "focus",
+          "label": "特殊能力",
+          "inputs": [
+            ["CapsLock"]
+          ],
+          "behavior": "button",
+          "note": "同时按下手柄左右摇杆对应的动作"
+        }
+      ]
+    },
+    {
+      "id": "vehicle",
+      "title": "驾车与骑行",
+      "actions": [
+        {
+          "action": "drive",
+          "label": "油门 / 刹车或倒车",
+          "inputs": [
+            ["KeyW"],
+            ["KeyS"]
+          ],
+          "behavior": "hold",
+          "note": "建议拆成两个可长按的独立按钮"
+        },
+        {
+          "action": "steer",
+          "label": "左转 / 右转",
+          "inputs": [
+            ["KeyA"],
+            ["KeyD"]
+          ],
+          "behavior": "hold",
+          "note": "左摇杆只管方向，保留同时踩油门"
+        },
+        {
+          "action": "handbrake",
+          "label": "手刹",
+          "inputs": [
+            ["Space"]
+          ],
+          "behavior": "hold"
+        },
+        {
+          "action": "exit",
+          "label": "下车 / 上车",
+          "inputs": [
+            ["KeyF"]
+          ],
+          "alternatives": [
+            ["KeyE"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "look",
+          "label": "环顾四周",
+          "inputs": [
+            ["mouseDelta"]
+          ],
+          "behavior": "relative"
+        },
+        {
+          "action": "behind",
+          "label": "向后看",
+          "inputs": [
+            ["KeyC"]
+          ],
+          "behavior": "hold"
+        },
+        {
+          "action": "horn",
+          "label": "鸣笛",
+          "inputs": [
+            ["KeyG"]
+          ],
+          "behavior": "hold"
+        },
+        {
+          "action": "radio",
+          "label": "电台 / 车辆菜单",
+          "inputs": [
+            ["KeyQ"]
+          ],
+          "behavior": "hold"
+        },
+        {
+          "action": "lights",
+          "label": "车灯",
+          "inputs": [
+            ["KeyH"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "lean",
+          "label": "前倾 / 后倾",
+          "inputs": [
+            ["ShiftLeft"],
+            ["ControlLeft"]
+          ],
+          "behavior": "hold",
+          "note": "适用于支持倾身的载具"
+        }
+      ]
+    },
+    {
+      "id": "common",
+      "title": "通用与菜单",
+      "actions": [
+        {
+          "action": "cameraKeys",
+          "label": "镜头上 / 左 / 下 / 右",
+          "inputs": [
+            ["KeyI"],
+            ["KeyJ"],
+            ["KeyK"],
+            ["KeyL"]
+          ],
+          "behavior": "stick",
+          "note": "鼠标静止时可作右摇杆备选，飞行时功能不同"
+        },
+        {
+          "action": "behind",
+          "label": "向后看",
+          "inputs": [
+            ["KeyC"]
+          ],
+          "behavior": "hold"
+        },
+        {
+          "action": "phone",
+          "label": "手机",
+          "inputs": [
+            ["KeyT"]
+          ],
+          "alternatives": [
+            ["ArrowUp"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "map",
+          "label": "地图 / 查看",
+          "inputs": [
+            ["KeyM"]
+          ],
+          "alternatives": [
+            ["KeyV"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "direction",
+          "label": "方向键 / 十字键",
+          "inputs": [
+            ["ArrowUp"],
+            ["ArrowLeft"],
+            ["ArrowDown"],
+            ["ArrowRight"]
+          ],
+          "behavior": "stick",
+          "note": "菜单选择和情境操作"
+        },
+        {
+          "action": "confirm",
+          "label": "确认 / 继续",
+          "inputs": [
+            ["Enter"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "back",
+          "label": "返回 / 取消",
+          "inputs": [
+            ["Backspace"]
+          ],
+          "alternatives": [
+            ["ControlLeft"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "pause",
+          "label": "暂停菜单",
+          "inputs": [
+            ["Escape"]
+          ],
+          "alternatives": [
+            ["KeyP"]
+          ],
+          "behavior": "button",
+          "note": "建议放在屏幕边角，减少误触"
+        },
+        {
+          "action": "firstPerson",
+          "label": "第一人称",
+          "inputs": [
+            ["F7"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "stats",
+          "label": "开关性能面板",
+          "inputs": [
+            ["F9"]
+          ],
+          "behavior": "button"
+        },
+        {
+          "action": "settings",
+          "label": "LarpCity 设置",
+          "inputs": [
+            ["F10"]
+          ],
+          "behavior": "button",
+          "note": "打开后可在 Controls 检查预设"
+        },
+        {
+          "action": "borderless",
+          "label": "切换无边框窗口",
+          "inputs": [
+            ["AltLeft", "Enter"]
+          ],
+          "behavior": "chord",
+          "note": "仅在需要切换窗口模式时使用"
+        }
+      ]
+    },
+    {
+      "id": "flight",
+      "title": "飞行与解谜",
+      "actions": [
+        {
+          "action": "throttle",
+          "label": "加速或爬升 / 减速或下降",
+          "inputs": [
+            ["KeyW"],
+            ["KeyS"]
+          ],
+          "alternatives": [
+            ["NumpadAdd"],
+            ["NumpadSubtract"]
+          ],
+          "behavior": "hold",
+          "note": "飞行驾驶位"
+        },
+        {
+          "action": "yaw",
+          "label": "机头左转 / 右转",
+          "inputs": [
+            ["KeyA"],
+            ["KeyD"]
+          ],
+          "alternatives": [
+            ["Numpad7"],
+            ["Numpad9"]
+          ],
+          "behavior": "hold",
+          "note": "飞行驾驶位"
+        },
+        {
+          "action": "pitch",
+          "label": "压低 / 抬高机头",
+          "inputs": [
+            ["KeyI"],
+            ["KeyK"]
+          ],
+          "alternatives": [
+            ["Numpad8"],
+            ["Numpad5"]
+          ],
+          "behavior": "hold",
+          "note": "飞行驾驶位"
+        },
+        {
+          "action": "roll",
+          "label": "左滚转 / 右滚转",
+          "inputs": [
+            ["KeyJ"],
+            ["KeyL"]
+          ],
+          "alternatives": [
+            ["Numpad4"],
+            ["Numpad6"]
+          ],
+          "behavior": "hold",
+          "note": "飞行驾驶位"
+        },
+        {
+          "action": "gear",
+          "label": "收放起落架",
+          "inputs": [
+            ["KeyG"]
+          ],
+          "behavior": "button",
+          "note": "飞行驾驶位"
+        },
+        {
+          "action": "flightAction",
+          "label": "飞行载具动作（RB）",
+          "inputs": [
+            ["Space"]
+          ],
+          "alternatives": [
+            ["Numpad0"]
+          ],
+          "behavior": "button",
+          "note": "飞行驾驶位"
+        },
+        {
+          "action": "rightDrag",
+          "label": "解谜时模拟右摇杆",
+          "inputs": [
+            ["KeyR", "mouseDelta"]
+          ],
+          "alternatives": [
+            ["mouseForward", "mouseDelta"]
+          ],
+          "behavior": "drag",
+          "note": "按住 R 拖动，松开回中"
+        },
+        {
+          "action": "leftDrag",
+          "label": "解谜时模拟左摇杆",
+          "inputs": [
+            ["mouseBack", "mouseDelta"]
+          ],
+          "behavior": "drag",
+          "note": "按住鼠标侧键 4 拖动，松开回中"
+        }
+      ]
+    }
+  ]
+}

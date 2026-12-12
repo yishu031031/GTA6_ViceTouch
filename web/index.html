@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#080d16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>GTA6 MatePad 虚拟键鼠 · LarpCity Classic</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="stage">
+    <canvas id="videoCanvas"></canvas>
+
+    <div id="videoPlaceholder">
+      <span class="badge" id="placeholderBadge">直连等待画面</span>
+      <h2 id="placeholderTitle">GTA6 · LarpCity MatePad 虚拟键鼠</h2>
+      <p id="placeholderDesc">正在连接电脑端画面流与键鼠通道… 如需改用 ToDesk 分屏看画面，可在【设置】中一键切换“纯控制器模式”。</p>
+    </div>
+
+    <!-- Right-half relative mouse look touch zone -->
+    <div id="lookPad">
+      <span class="look-hint">滑动转动视角</span>
+    </div>
+
+    <!-- Dynamic translucent controls overlay -->
+    <div id="controlsLayer"></div>
+  </div>
+
+  <!-- Top Center HUD Bar -->
+  <header id="topBar">
+    <span class="status-pill" id="connPill" title="连接状态与延迟">
+      <span class="status-dot" id="connDot"></span>
+      <span id="connText">连接中</span>
+    </span>
+    <span class="hud-sep"></span>
+
+    <button class="bar-btn mode-active" data-mode="onFoot">步行</button>
+    <button class="bar-btn" data-mode="vehicle">驾驶</button>
+    <button class="bar-btn" data-mode="flight">飞行</button>
+    <span class="hud-sep"></span>
+
+    <button class="bar-btn" data-quick-key="KeyM">地图</button>
+    <button class="bar-btn" data-quick-key="KeyT">手机</button>
+    <button class="bar-btn" data-quick-key="Escape">暂停</button>
+    <button class="bar-btn" id="btnMenuDrawer">菜单/系统</button>
+    <button class="bar-btn" id="btnCaptureMouse" title="单击游戏窗口中心以捕获鼠标">捕获鼠标</button>
+    <span class="hud-sep"></span>
+
+    <button class="bar-btn" id="btnToggleVideo" title="切换画面流/纯控制器模式">画面:开</button>
+    <button class="bar-btn" id="btnEditLayout">调布局</button>
+    <button class="bar-btn" id="btnFullscreen">全屏</button>
+    <button class="bar-btn" id="btnSettings">设置</button>
+  </header>
+
+  <div id="activeKeysBar"></div>
+
+  <div id="editBanner">
+    <span>布局编辑模式：直接拖动任意按键/摇杆调整位置（自动保存）</span>
+    <button class="bar-btn" id="btnResetLayout">恢复默认</button>
+    <button class="bar-btn mode-active" id="btnDoneEdit">完成</button>
+  </div>
+
+  <!-- Menu & Common System Drawer (all 12 common actions) -->
+  <div class="drawer-backdrop" id="menuDrawer">
+    <div class="drawer-card">
+      <div class="drawer-header">
+        <h3>菜单 / 十字键 / 系统快捷键（通用功能）</h3>
+        <button class="bar-btn" data-close-drawer="menuDrawer">关闭</button>
+      </div>
+
+      <div class="dpad-box">
+        <div></div>
+        <button data-drawer-key="ArrowUp">↑</button>
+        <div></div>
+        <button data-drawer-key="ArrowLeft">←</button>
+        <button data-drawer-key="Enter">确认</button>
+        <button data-drawer-key="ArrowRight">→</button>
+        <div></div>
+        <button data-drawer-key="ArrowDown">↓</button>
+        <button data-drawer-key="Backspace">返回</button>
+      </div>
+
+      <div class="menu-grid">
+        <button class="menu-action-btn" data-drawer-key="KeyM">地图 / 查看<small>M</small></button>
+        <button class="menu-action-btn" data-drawer-key="KeyT">打开手机<small>T</small></button>
+        <button class="menu-action-btn" data-drawer-key="Escape">暂停菜单<small>Esc</small></button>
+        <button class="menu-action-btn" data-drawer-key="F7">第一人称<small>F7</small></button>
+        <button class="menu-action-btn" data-drawer-key="F9">性能面板<small>F9</small></button>
+        <button class="menu-action-btn" data-drawer-key="F10">LarpCity 设置<small>F10</small></button>
+        <button class="menu-action-btn" data-drawer-chord="AltLeft,Enter">无边框窗口<small>Alt+Enter</small></button>
+        <button class="menu-action-btn" data-drawer-key="KeyC">向后看<small>C</small></button>
+        <button class="menu-action-btn" id="btnDrawerCapture">单击捕获鼠标<small>窗口中心</small></button>
+        <button class="menu-action-btn" id="btnEmergencyRelease">紧急释放全部按键<small>防卡键</small></button>
+        <a class="menu-action-btn" href="/config/GTA6-LarpCity-Classic.html" target="_blank" style="text-decoration:none;">
+          打开键鼠速查表<small>45 项配置</small>
+        </a>
+        <a class="menu-action-btn" href="/config/GTA6-LarpCity-Classic.json" target="_blank" style="text-decoration:none;">
+          查看 JSON 映射<small>Classic PC</small>
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Drawer -->
+  <div class="drawer-backdrop" id="settingsDrawer">
+    <div class="drawer-card">
+      <div class="drawer-header">
+        <h3>虚拟键鼠与直连画面设置</h3>
+        <button class="bar-btn" data-close-drawer="settingsDrawer">关闭</button>
+      </div>
+
+      <div class="setting-grid">
+        <div class="setting-item">
+          <div class="toggle-row">
+            <div>
+              <strong style="font-size:13px;">画面流开关（一体化全屏）</strong>
+              <div style="font-size:11px;color:var(--muted);">关闭后变为纯控制器模式（配合 ToDesk 分屏，0% 电脑采集开销）</div>
+            </div>
+            <input type="checkbox" id="optVideoEnabled" checked style="width:20px;height:20px;">
+          </div>
+        </div>
+
+        <div class="setting-item">
+          <div class="toggle-row">
+            <div>
+              <strong style="font-size:13px;">备用右侧 IJKL 镜头摇杆</strong>
+              <div style="font-size:11px;color:var(--muted);">在步行/驾驶模式显示 IJKL 摇杆，作为鼠标滑动视角备选</div>
+            </div>
+            <input type="checkbox" id="optIjklCamera" style="width:20px;height:20px;">
+          </div>
+        </div>
+
+        <div class="setting-item">
+          <label><span>视角滑动灵敏度</span><strong id="valSens">1.6</strong></label>
+          <input type="range" id="optSens" min="0.4" max="4.0" step="0.1" value="1.6">
+        </div>
+
+        <div class="setting-item">
+          <div class="toggle-row">
+            <div>
+              <strong style="font-size:13px;">Y 轴反转（上下视角）</strong>
+              <div style="font-size:11px;color:var(--muted);">对应 Classic 预设 invertY</div>
+            </div>
+            <input type="checkbox" id="optInvertY" style="width:20px;height:20px;">
+          </div>
+        </div>
+
+        <div class="setting-item">
+          <label><span>按键透明度</span><strong id="valOpacity">78%</strong></label>
+          <input type="range" id="optOpacity" min="25" max="100" step="5" value="78">
+        </div>
+
+        <div class="setting-item">
+          <label><span>按键缩放比例</span><strong id="valScale">100%</strong></label>
+          <input type="range" id="optScale" min="75" max="135" step="5" value="100">
+        </div>
+
+        <div class="setting-item">
+          <label><span>画面分辨率宽度</span><strong id="valWidth">1280px</strong></label>
+          <select id="optVideoWidth">
+            <option value="854">854px（超低延迟）</option>
+            <option value="1024">1024px（均衡）</option>
+            <option value="1280" selected>1280px（推荐 720p）</option>
+            <option value="1600">1600px（高清晰）</option>
+            <option value="1920">1920px（1080p）</option>
+          </select>
+        </div>
+
+        <div class="setting-item">
+          <label><span>目标帧率 / 画质</span><strong id="valFpsQ">30fps / Q65</strong></label>
+          <div style="display:flex;gap:8px;">
+            <select id="optVideoFps">
+              <option value="20">20 fps</option>
+              <option value="30" selected>30 fps</option>
+              <option value="45">45 fps</option>
+              <option value="60">60 fps</option>
+            </select>
+            <select id="optVideoQuality">
+              <option value="45">画质 45</option>
+              <option value="55">画质 55</option>
+              <option value="65" selected>画质 65</option>
+              <option value="75">画质 75</option>
+              <option value="85">画质 85</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-item" style="grid-column: 1 / -1;">
+          <label><span>直连服务器地址（默认自动使用当前网址，异地可填 Tailscale IP:8765）</span></label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="optServerHost" placeholder="例如 192.168.1.100:8765 或 100.x.y.z:8765">
+            <button class="bar-btn mode-active" id="btnApplyHost">重连</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-actions">
+        <button class="bar-btn" id="btnSettingsReset">重置全部设置与布局</button>
+        <button class="bar-btn mode-active" data-close-drawer="settingsDrawer">保存并关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

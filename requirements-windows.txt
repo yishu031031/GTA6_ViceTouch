@@ -1,0 +1,5 @@
+# Windows 画面低延迟采集依赖（核心 WebSocket/SendInput 服务本身零第三方依赖）
+mss>=9.0.1
+Pillow>=10.0.0
+# 如需更高帧率 DXGI 桌面采集（可选，支持 DirectX 无边框窗口游戏）：
+# dxcam>=0.0.5

@@ -1,0 +1,17 @@
+{
+  "name": "GTA6 MatePad 虚拟键鼠",
+  "short_name": "GTA6 键鼠",
+  "description": "面向华为 MatePad (HarmonyOS 5.1) 的 GTA6 LarpCity 低延迟画面叠加与多点触控虚拟键鼠",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b111b",
+  "theme_color": "#0b111b",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
