@@ -284,26 +284,45 @@ class Gta6ViceTouchLiteApp:
             return None
         return candidate if candidate.is_file() else None
 
+    def _connection_page(self, state: str, status: int = 200) -> HttpResponse:
+        # Keep a slow relay to one short response. No controller, scripts or auto-retries.
+        labels = {
+            "relay": ("当前为中继连接", "这台平板无需配对码。视频和操控已暂停，请换一个网络后再检查直连。"),
+            "pending": ("等待平板直连", "请保持 Tailscale 在线。建立直连后，这台平板可免码进入。"),
+            "unknown": ("暂时无法验证直连", "请检查平板上的 Tailscale 连接。视频和操控已暂停。"),
+            "missing": ("地址不存在", "请从首页进入 ViceTouch。"),
+            "login": ("请从首页连接", "平板会在首页检查直连并自动验证设备。"),
+        }
+        title, hint = labels[state]
+        action = "返回首页" if status != 200 else "重新检查直连"
+        template = (self.web_dir / "connection.html").read_text(encoding="utf-8")
+        html = template.replace("{{title}}", title).replace("{{hint}}", hint).replace("{{action}}", action)
+        return HttpResponse(status=status, reason={200: "OK", 401: "Unauthorized", 404: "Not Found"}[status],
+                            content_type="text/html; charset=utf-8", body=html.encode("utf-8"))
+
     async def handle_http(self, req: HttpRequest) -> HttpResponse:
         path = req.path
 
         tablet = self._tablet(req.peer_ip)
         valid = self.auth.is_authenticated(req.headers, req.peer_ip)
         # Browser requests must target the server's actual Tailscale address.
-        if tablet and path.startswith("/api/") and not self._tablet_origin(
-            req.local_ip, req.headers, req.method != "GET"
+        if tablet and not self._tablet_origin(
+            req.local_ip, req.headers, req.method not in ("GET", "HEAD")
         ):
             return HttpResponse.json({"error": "请使用电脑的 Tailscale 地址"}, 403)
-        if path == "/api/auth/status" and req.method == "GET":
+        if path in ("/api/auth/status", "/api/auth/status/") and req.method == "GET":
             result = {"authenticated": valid, "app": "GTA6 ViceTouch Lite"}
             if tablet:
                 result["deviceRoute"] = await self.route.read()
                 result["authenticated"] = valid and result["deviceRoute"] == "direct"
+                logger.info("Tablet auth status: %s", result["deviceRoute"])
             return HttpResponse.json(result)
 
         if path == "/api/auth/device" and req.method == "POST":
-            if not tablet or req.headers.get("x-vicetouch") != "device":
+            if not tablet:
                 return HttpResponse.unauthorized("请使用配对码")
+            if req.headers.get("x-vicetouch") != "device":
+                return HttpResponse.unauthorized("请从首页 / 重新连接平板")
             route = await self.route.read(True)
             if route != "direct":
                 return HttpResponse.json({"ok": False, "deviceRoute": route}, 403)
@@ -346,9 +365,16 @@ class Gta6ViceTouchLiteApp:
             )
 
         # --- Public static PWA shell (cannot stream video or control PC until paired) ---
-        if path in ("/", "") and req.method in ("GET", "HEAD"):
+        if path in ("/", "", "/index.html") and req.method in ("GET", "HEAD"):
+            if tablet:
+                route = await self.route.read(True)
+                logger.info("Tablet homepage: %s (%s)", route, "controller" if route == "direct" else "waiting")
+                if route != "direct":
+                    return self._connection_page(route)
             idx = self.web_dir / "index.html"
-            return HttpResponse.file(idx) if idx.is_file() else HttpResponse.not_found()
+            page = HttpResponse.file(idx) if idx.is_file() else HttpResponse.not_found()
+            page.headers["Cache-Control"] = "no-store"
+            return page
 
         if req.method in ("GET", "HEAD") and path in (
             "/app.js",
@@ -359,8 +385,19 @@ class Gta6ViceTouchLiteApp:
             target = self._safe_resolve(self.web_dir, path)
             return HttpResponse.file(target) if target else HttpResponse.not_found()
 
+        # A mistyped page is not a failed pairing. Keep all API and config data private.
+        if not path.startswith(("/api/", "/config/")):
+            if tablet and req.method == "GET" and "text/html" in req.headers.get("accept", ""):
+                logger.info("Tablet requested an unknown page")
+            return self._connection_page("missing", 404)
+
         # --- Everything below requires authenticated session cookie ---
         if not valid:
+            if tablet:
+                if req.method == "GET" and "text/html" in req.headers.get("accept", ""):
+                    logger.info("Tablet opened a protected URL before signing in")
+                    return self._connection_page("login", 401)
+                return HttpResponse.unauthorized("请从首页 / 重新连接平板")
             return HttpResponse.unauthorized("请先输入 6 位配对码完成认证")
 
         if path == "/api/info" and req.method == "GET":

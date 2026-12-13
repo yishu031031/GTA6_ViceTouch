@@ -290,6 +290,68 @@ class TestLiteEndToEnd(unittest.IsolatedAsyncioTestCase):
             with self.subTest(delta=delta):
                 self.assertNotEqual(classify({**status, "Peer":{"abc":{**p, **delta}}}), "direct")
 
+    async def test_tablet_status_trailing_slash_is_public_but_not_a_login(self):
+        self._set_tablet()
+        with patch.object(Device, "local_status", return_value="relay"):
+            code, _, cookies, body = await http_request(self.app, "GET", "/api/auth/status/")
+            self.assertEqual((code, cookies), (200, []))
+            self.assertEqual(json.loads(body)["deviceRoute"], "relay")
+            self.assertFalse(json.loads(body)["authenticated"])
+
+    async def test_tablet_waits_without_loading_controller_until_direct(self):
+        self._set_tablet()
+        with patch.object(Device, "local_status", return_value="relay") as read:
+            for path in ("/?v=2", "/index.html", "/"):
+                with self.subTest(path=path):
+                    code, headers, cookies, body = await http_request(self.app, "GET", path)
+                    self.assertEqual((code, cookies), (200, []))
+                    self.assertEqual(headers["cache-control"], "no-store")
+                    self.assertIn("中继", body.decode())
+                    self.assertIn(b'href="/"', body)
+                    self.assertNotIn(b"/app.js", body)
+                    self.assertNotIn(b"pinCard", body)
+            self.assertFalse(self.app.media.status()["active"])
+            read.return_value = "direct"
+            code, _, cookies, body = await http_request(self.app, "GET", "/")
+            self.assertEqual((code, cookies), (200, []))
+            self.assertIn(b"/app.js", body)
+
+    async def test_tablet_browser_can_retry_from_protected_or_unknown_link(self):
+        self._set_tablet()
+        for path, expected in (("/api/info", 401), ("/%EF%BC%9Fv=2", 404)):
+            code, headers, cookies, body = await http_request(
+                self.app, "GET", path, headers={"Accept": "text/html,application/xhtml+xml"})
+            self.assertEqual((code, cookies), (expected, []))
+            self.assertTrue(headers["content-type"].startswith("text/html"))
+            self.assertIn(b'href="/"', body)
+            self.assertNotIn("配对码", body.decode())
+        with patch.object(Device, "local_status", return_value="pending"):
+            code, _, cookies, body = await http_request(self.app, "HEAD", "/?v=2")
+            self.assertEqual((code, cookies, body), (200, [], b""))
+
+    async def test_only_tablet_gets_wait_page_on_relay(self):
+        self._set_tablet()
+        self.app.device = Device("100.82.53.41", "100.72.140.74", "other", "31", "mock")
+        code, _, cookies, body = await http_request(
+            self.app, "GET", "/?v=2", headers={"X-Forwarded-For":"100.82.53.41"})
+        self.assertEqual((code, cookies), (200, []))
+        self.assertIn(b"/app.js", body)
+        code, _, _, body = await http_request(self.app, "GET", "/api/auth/status")
+        self.assertNotIn("deviceRoute", json.loads(body))
+        self.assertFalse(json.loads(body)["authenticated"])
+
+    async def test_tablet_bad_link_and_protected_resources_do_not_request_pin(self):
+        self._set_tablet()
+        for path, expected in (("/missing", 404), ("/api/info", 401), ("/api/keymap", 401),
+                               ("/config/GTA6-LarpCity-Classic.json", 401)):
+            with self.subTest(path=path):
+                code, _, cookies, body = await http_request(self.app, "GET", path)
+                self.assertEqual((code, cookies), (expected, []))
+                self.assertNotIn("配对码", body.decode())
+                self.assertIn("/", body.decode())
+        code, _, _, _ = await http_request(self.app, "GET", "/", headers={"Host":"other.invalid"})
+        self.assertEqual(code, 403)
+
     async def test_tablet_reject_forwarding_relay_wrong_origin_and_cookie_reuse(self):
         self._set_tablet()
         hdrs = self.tablet_headers
