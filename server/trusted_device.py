@@ -21,6 +21,7 @@ class Device:
     user_id: str
     cli: str
     privacy_screen: bool = False
+    sleep_displays_on_exit: bool = False
 
     @classmethod
     def load(cls, path: Path):
@@ -29,7 +30,9 @@ class Device:
         cfg = json.loads(path.read_text(encoding="utf-8-sig"))
         item = cls(**cfg)
         net = ipaddress.ip_network("100.64.0.0/10")
-        if (type(item.privacy_screen) is not bool or not item.stable_id or not item.user_id or not Path(item.cli).is_absolute()
+        if (type(item.privacy_screen) is not bool or type(item.sleep_displays_on_exit) is not bool
+                or (item.sleep_displays_on_exit and not item.privacy_screen)
+                or not item.stable_id or not item.user_id or not Path(item.cli).is_absolute()
                 or item.peer_ip == item.local_ip
                 or any(ipaddress.ip_address(ip) not in net for ip in (item.peer_ip, item.local_ip))):
             raise ValueError("Invalid trusted device configuration")

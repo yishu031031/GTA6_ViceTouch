@@ -557,8 +557,9 @@
           updateConnBadge();
         } else if (msg.t === "hello") {
           privacyEnabled = deviceRoute === "direct" && msg.privacyEnabled === true;
+          const endText = msg.sleepDisplaysOnExit ? "台式机熄屏，游戏继续运行" : "恢复电脑显示并退出操控";
           document.getElementById("btnLogout").innerHTML = privacyEnabled
-            ? "结束游玩<small>恢复电脑显示并退出操控</small>"
+            ? "结束游玩<small>" + endText + "</small>"
             : "退出配对<small>清除凭证</small>";
           updateFocusBanner(msg.focus);
           if (deviceRoute === "direct" && settings.videoEnabled && !webrtcPc) startWebRtc();
@@ -1230,7 +1231,7 @@
     clearTimeout(wsReconnectTimer);
     closeWebRtc(false);
     if (inputWs) try { inputWs.close(); } catch {}
-    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    await fetch("/api/auth/logout", { method: "POST", keepalive: true }).catch(() => {});
     pinInput = "";
     renderPin();
     closeDrawer("menuDrawer");

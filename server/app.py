@@ -78,7 +78,8 @@ class Gta6ViceTouchLiteApp:
         )
         self.device = Device.load(ROOT_DIR / "runtime" / "trusted_device.json")
         self.route = RouteCheck(self.device) if self.device else None
-        self.privacy = (PrivacyScreen() if self.device and self.device.privacy_screen
+        self.privacy = (PrivacyScreen(sleep_on_exit=self.device.sleep_displays_on_exit)
+                        if self.device and self.device.privacy_screen
                         and sys.platform == "win32" and not force_simulate else None)
         self._private_video = None
         self.focus_guard = FocusGuard(
@@ -135,10 +136,10 @@ class Gta6ViceTouchLiteApp:
                 return False
         return self.auth.is_authenticated(headers, peer_ip)
 
-    def _leave_video(self, ws, *, finished=False):
+    def _leave_video(self, ws, *, restore=False):
         if not self.privacy:
             return
-        if finished:
+        if restore:
             self.privacy.restore()
             self._private_video = None
         elif self._private_video is ws and ws is not None:
@@ -197,11 +198,15 @@ class Gta6ViceTouchLiteApp:
             self._chord = None
         return self.input_state.release_all(reason)
 
-    async def _end_session(self) -> None:
+    async def _end_session(self, *, tablet_logout=False) -> None:
         ws = self.active_ws
         self.active_ws = None
         self._release("session_changed")
-        self._leave_video(ws)
+        if tablet_logout and self.privacy:
+            self._private_video = None
+            self.privacy.finish()
+        else:
+            self._leave_video(ws)
         if ws is not None:
             await ws.close(4003, "Session ended")
         await asyncio.to_thread(self.media.stop)
@@ -244,6 +249,10 @@ class Gta6ViceTouchLiteApp:
             else:
                 self._media_idle_since = None
                 if now - self.input_state.last_activity_ts > 8:
+                    # The last video heartbeat already started the 30s fail-safe.
+                    # Do not add the socket timeout to the reconnection window.
+                    if self._private_video is ws:
+                        self._private_video = None
                     await ws.close(4000, "Heartbeat overdue")
                     continue
 
@@ -328,10 +337,8 @@ class Gta6ViceTouchLiteApp:
 
         if path == "/api/auth/logout" and req.method == "POST":
             if valid:
-                if tablet:
-                    self._leave_video(self.active_ws, finished=True)
                 self.auth.revoke_session(req.headers)
-                await self._end_session()
+                await self._end_session(tablet_logout=tablet)
             return HttpResponse.json(
                 {"ok": True},
                 status=200,
@@ -422,7 +429,7 @@ class Gta6ViceTouchLiteApp:
 
         if path == "/api/media/stop" and req.method == "POST":
             if tablet:
-                self._leave_video(self.active_ws, finished=True)
+                self._leave_video(self.active_ws, restore=True)
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, self.media.stop)
             return HttpResponse.json({"ok": True, "media": self.media.status()})
@@ -441,6 +448,8 @@ class Gta6ViceTouchLiteApp:
             except Exception:
                 pass
 
+        if self.privacy and not self._tablet(ws.peer_ip):
+            self.privacy.restore()
         self.active_ws = ws
         watch = asyncio.create_task(self._watch_link(ws)) if self._tablet(ws.peer_ip) else None
         self._accepted = self._blocked = self._failed = 0
@@ -456,6 +465,7 @@ class Gta6ViceTouchLiteApp:
                 {
                     "t": "hello",
                     "privacyEnabled": bool(watch and self.privacy),
+                    "sleepDisplaysOnExit": bool(watch and self.privacy and self.privacy.sleep_on_exit),
                     "inputBackend": self.backend.name,
                     "media": self.media.status(),
                     "focus": {
@@ -661,6 +671,8 @@ async def run_server_forever(args: argparse.Namespace) -> None:
         print("  已启用 Tailscale 设备免码，仅允许已核实的直连。其他设备需要配对码。")
     if app.privacy:
         print("  自动隐私屏已启用，断线保留 30 秒。本机 Ctrl + Alt + Shift + F11 恢复显示。")
+        if app.privacy.sleep_on_exit:
+            print("  平板结束游玩或断线超时后仅关闭显示器，电脑继续运行。")
     print("  在平板浏览器打开以下地址")
     for ip in app.ips:
         tag = " (Tailscale)" if ip.startswith("100.") else " (局域网)"

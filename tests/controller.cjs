@@ -11,10 +11,16 @@ async function main() {
     const errors = [];
     let routeState = {authenticated:true};
     let autoPairCount = 0;
+    let logoutCount = 0;
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", route => {
       const p = new URL(route.request().url()).pathname;
       if (p === "/api/auth/status") return route.fulfill({json: routeState});
+      if (p === "/api/auth/logout") {
+        assert.equal(route.request().method(), "POST");
+        logoutCount++;
+        return route.fulfill({json: {ok:true}});
+      }
       if (p === "/api/auth/device") {
         assert.equal(route.request().headers()["x-vicetouch"],"device");
         autoPairCount++;
@@ -161,7 +167,16 @@ async function main() {
     assert.match(await page.locator("#connText").innerText(), /隐私屏/);
     await page.evaluate(()=>channel.onclose({code:4005,reason:"hotkey"}));
     await page.getByText("电脑已恢复显示").waitFor({timeout:2000});
-    console.log("PASS privacy playback signal, end-session menu and desktop emergency stop");
+    await page.reload();
+    await page.waitForSelector("[data-control=onFoot_move]", {timeout:3000});
+    await page.evaluate(()=>channel.onmessage({data:JSON.stringify({
+      t:"hello",privacyEnabled:true,sleepDisplaysOnExit:true,focus:{focused:true,guard:true}})}));
+    assert.match(await page.locator("#btnLogout").textContent(), /台式机熄屏/);
+    await page.locator("#btnMenuDrawer").tap();
+    await page.locator("#btnLogout").tap();
+    await page.getByText("已退出操控").waitFor({timeout:2500});
+    assert.equal(logoutCount, 1);
+    console.log("PASS privacy playback, display-off logout and desktop emergency stop");
     routeState = {authenticated:false};
     await page.reload();
     await page.locator("#pairKeypad").waitFor({timeout:3000});
