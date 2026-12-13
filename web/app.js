@@ -236,6 +236,9 @@
   let inputConnected = false;
   let rttMs = null;
   let webrtcPc = null;
+  let privacyEnabled = false;
+  let screensCovered = false;
+  let lastFrameMarker = null;
   let webrtcSid = "";
   let webrtcFps = 0;
   let webrtcRetryTimer = null;
@@ -315,6 +318,8 @@
       pending: ["等待平板直连", "尚未建立点对点连接。请保持 Tailscale 在线，稍后重新检查。"],
       unknown: ["暂时无法确认设备或直连", "已暂停视频和操控。请确认 Tailscale 处于已连接状态。"],
       offline: ["无法连接电脑", "请检查 Tailscale 和电脑端的 ViceTouch 服务。"],
+      localStop: ["电脑已恢复显示", "本机已通过快捷键结束操控。可重新连接开始游玩。"],
+      privacyError: ["隐私屏幕未能启动", "已停止操控和视频。请检查电脑是否占用了 Ctrl + Alt + Shift + F11。"],
       signedOut: ["已退出操控", "这台平板可以通过设备验证重新连接。"]
     };
     const [title, hint] = labels[route] || labels.unknown;
@@ -491,6 +496,8 @@
     if (rttMs !== null) parts.push(`${rttMs}ms`);
     if (!settings.videoEnabled) parts.push("纯控");
     else if (webrtcFps > 0) parts.push(`${webrtcFps}fps`);
+    if (screensCovered) parts.push("隐私屏");
+    else if (privacyEnabled && settings.videoEnabled) parts.push("待遮挡");
     if (deviceRoute === "direct") parts.unshift("直连");
     connTextEl.textContent = parts.length ? parts.join(" · ") : "已连接";
   }
@@ -539,9 +546,20 @@
         if (msg.t === "reset") {
           releaseAllInputs("watchdog", false);
         } else if (msg.t === "pong") {
+          const covered = privacyEnabled && msg.private === true;
+          if (covered && !screensCovered) showToast("电脑屏幕已遮黑 · 菜单中可结束游玩");
+          if (!covered && screensCovered && settings.videoEnabled) {
+            releaseAllInputs("privacy_inactive");
+            showToast("电脑已恢复显示，请等待隐私屏重新启用");
+          }
+          screensCovered = covered;
           rttMs = Math.max(0, Math.round(performance.now() - msg.ts));
           updateConnBadge();
         } else if (msg.t === "hello") {
+          privacyEnabled = deviceRoute === "direct" && msg.privacyEnabled === true;
+          document.getElementById("btnLogout").innerHTML = privacyEnabled
+            ? "结束游玩<small>恢复电脑显示并退出操控</small>"
+            : "退出配对<small>清除凭证</small>";
           updateFocusBanner(msg.focus);
           if (deviceRoute === "direct" && settings.videoEnabled && !webrtcPc) startWebRtc();
         } else if (msg.t === "focus") {
@@ -565,6 +583,8 @@
       rttMs = null;
       releaseAllInputs("disconnected", false);
       updateConnBadge();
+      screensCovered = false;
+      if (ev.code === 4005) return pauseTablet(ev.reason === "hotkey" ? "localStop" : "privacyError");
       if (ev.code === 4004) return pauseTablet(ev.reason === "relay" ? "relay" : "pending");
       if (ev.code === 4003) {
         if (deviceRoute) return pauseTablet("signedOut");
@@ -617,6 +637,7 @@
       try { webrtcPc.close(); } catch {}
       webrtcPc = null;
     }
+    lastFrameMarker = null;
     videoEl.srcObject = null;
     webrtcFps = 0;
     if (webrtcSid) {
@@ -738,10 +759,27 @@
     }
   }
 
+  // Confirm playback, not merely a loaded page or an SDP negotiation.
+  function videoAdvancing() {
+    if (!privacyEnabled || !settings.videoEnabled || document.hidden || !videoEl.srcObject ||
+        !webrtcPc || videoEl.paused || videoEl.readyState < 2 ||
+        webrtcPc.connectionState === "disconnected" || webrtcPc.connectionState === "failed") return false;
+    let frames;
+    try { frames = videoEl.getVideoPlaybackQuality?.()?.totalVideoFrames; } catch {}
+    const marker = frames > 0 ? frames : videoEl.currentTime;
+    const changed = marker !== lastFrameMarker;
+    lastFrameMarker = marker;
+    return changed;
+  }
+
+  videoEl.addEventListener("playing", () => {
+    if (inputConnected && videoAdvancing()) sendInput({ t: "video_live", playing: true });
+  });
+
   // Heartbeat + WebRTC real FPS stats
   setInterval(async () => {
     if (inputWs && inputWs.readyState === WebSocket.OPEN) {
-      sendInput({ t: "ping", ts: performance.now() });
+      sendInput({ t: "ping", ts: performance.now(), playing: videoAdvancing() });
     }
     if (webrtcPc && webrtcPc.connectionState === "connected") {
       try {
@@ -1188,10 +1226,11 @@
 
   document.getElementById("btnLogout").addEventListener("click", async () => {
     releaseAllInputs("logout");
+    authenticated = false;
+    clearTimeout(wsReconnectTimer);
     closeWebRtc(false);
     if (inputWs) try { inputWs.close(); } catch {}
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-    authenticated = false;
     pinInput = "";
     renderPin();
     closeDrawer("menuDrawer");
@@ -1223,7 +1262,7 @@
       startWebRtc();
     } else {
       closeWebRtc(true);
-      showToast("已切至纯控模式并停止电脑视频采集");
+      showToast(privacyEnabled ? "已切至纯控模式，将恢复电脑显示" : "已切至纯控模式并停止电脑视频采集");
     }
   });
 

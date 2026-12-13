@@ -17,6 +17,7 @@ from urllib.parse import parse_qs
 
 from .trusted_device import Device, RouteCheck
 from .auth import PairingAuthManager
+from .privacy import PrivacyScreen
 from .focus_guard import FocusGuard
 from .keymap import load_and_validate_config
 from .media_pipeline import MediaPipelineConfig, MediaPipelineManager
@@ -77,6 +78,9 @@ class Gta6ViceTouchLiteApp:
         )
         self.device = Device.load(ROOT_DIR / "runtime" / "trusted_device.json")
         self.route = RouteCheck(self.device) if self.device else None
+        self.privacy = (PrivacyScreen() if self.device and self.device.privacy_screen
+                        and sys.platform == "win32" and not force_simulate else None)
+        self._private_video = None
         self.focus_guard = FocusGuard(
             target_exes=[target_exe],
             enabled=not disable_focus_guard,
@@ -131,6 +135,27 @@ class Gta6ViceTouchLiteApp:
                 return False
         return self.auth.is_authenticated(headers, peer_ip)
 
+    def _leave_video(self, ws, *, finished=False):
+        if not self.privacy:
+            return
+        if finished:
+            self.privacy.restore()
+            self._private_video = None
+        elif self._private_video is ws and ws is not None:
+            self.privacy.disconnected()
+            self._private_video = None
+
+    def _video_tick(self, ws, playing):
+        if (not self.privacy or ws is not self.active_ws or ws is not self._private_video
+                or not self._tablet(ws.peer_ip) or ws.closed):
+            return
+        if (playing is True and self.route.route == "direct"
+                and time.monotonic() - self.route.updated <= 2.5
+                and self.media.status()["active"]):
+            self.privacy.live()
+        else:
+            self.privacy.disconnected()
+
     async def _watch_link(self, ws):
         while self.active_ws is ws and not ws.closed:
             await asyncio.sleep(0.65)
@@ -139,6 +164,7 @@ class Gta6ViceTouchLiteApp:
                 break
             if route != "direct":
                 self._release("route_lost")
+                self._leave_video(ws)
                 self.active_ws = None
                 await asyncio.gather(asyncio.to_thread(self.media.stop),
                                      ws.close(4004, route))
@@ -157,6 +183,8 @@ class Gta6ViceTouchLiteApp:
                 pass
             self._watchdog_task = None
         self._release("server_shutdown")
+        if self.privacy:
+            self.privacy.close()
         self.media.stop()
         if self.active_ws is not None:
             await self.active_ws.close(1001, "Server stopping")
@@ -173,6 +201,7 @@ class Gta6ViceTouchLiteApp:
         ws = self.active_ws
         self.active_ws = None
         self._release("session_changed")
+        self._leave_video(ws)
         if ws is not None:
             await ws.close(4003, "Session ended")
         await asyncio.to_thread(self.media.stop)
@@ -183,6 +212,17 @@ class Gta6ViceTouchLiteApp:
             await asyncio.sleep(0.1)
             now = time.monotonic()
             ws = self.active_ws
+            if self.privacy and self.privacy.interrupted:
+                reason = self.privacy.interrupted
+                if ws and self._tablet(ws.peer_ip):
+                    self.active_ws = self._private_video = None
+                    self._release("local_privacy_stop")
+                    await asyncio.gather(ws.close(4005, reason), asyncio.to_thread(self.media.stop))
+                self.privacy.acknowledge()
+                continue
+            if (self.privacy and ws is not None and self._private_video is ws
+                    and not self.privacy.active and self.input_state.has_active_inputs):
+                self._release("privacy_inactive")
             # 1. Watchdog release if idle while keys are held
             if self.input_state.has_active_inputs:
                 idle = time.monotonic() - self.input_state.last_activity_ts
@@ -288,6 +328,8 @@ class Gta6ViceTouchLiteApp:
 
         if path == "/api/auth/logout" and req.method == "POST":
             if valid:
+                if tablet:
+                    self._leave_video(self.active_ws, finished=True)
                 self.auth.revoke_session(req.headers)
                 await self._end_session()
             return HttpResponse.json(
@@ -360,6 +402,8 @@ class Gta6ViceTouchLiteApp:
                 if self.active_ws is None:
                     await asyncio.to_thread(self.media.stop)
                 return HttpResponse.json({"error": "控制连接已暂停"}, 409)
+            if self.privacy and tablet and status in (200, 201):
+                self._private_video = owner
             ctype = "application/sdp" if status in (200, 201) else "text/plain; charset=utf-8"
             return HttpResponse(
                 status=status,
@@ -377,6 +421,8 @@ class Gta6ViceTouchLiteApp:
             return HttpResponse(status=status, reason="OK", body=body)
 
         if path == "/api/media/stop" and req.method == "POST":
+            if tablet:
+                self._leave_video(self.active_ws, finished=True)
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, self.media.stop)
             return HttpResponse.json({"ok": True, "media": self.media.status()})
@@ -388,6 +434,7 @@ class Gta6ViceTouchLiteApp:
         prev = self.active_ws
         if prev is not None and prev is not ws:
             self._release("controller_takeover")
+            self._leave_video(prev)
             try:
                 await prev.send_json({"t": "replaced", "reason": "另一设备已接管控制权"})
                 await prev.close(4001, "Replaced by newer controller")
@@ -408,6 +455,7 @@ class Gta6ViceTouchLiteApp:
             await ws.send_json(
                 {
                     "t": "hello",
+                    "privacyEnabled": bool(watch and self.privacy),
                     "inputBackend": self.backend.name,
                     "media": self.media.status(),
                     "focus": {
@@ -444,6 +492,7 @@ class Gta6ViceTouchLiteApp:
             if self.active_ws is ws:
                 self.active_ws = None
                 self._release(f"client_disconnect_{ws.peer}")
+                self._leave_video(ws)
                 if watch:
                     await asyncio.to_thread(self.media.stop)
             logger.info("Control totals: sent=%d unfocused=%d failed=%d",
@@ -452,14 +501,24 @@ class Gta6ViceTouchLiteApp:
 
     async def _dispatch_input_message(self, ws: WebSocketConnection, data: Dict) -> None:
         mtype = data.get("t")
-        if mtype == "ping":
-            self.input_state.last_activity_ts = time.monotonic()
-            await ws.send_json({"t": "pong", "ts": data.get("ts", 0)})
+        if mtype in ("ping", "video_live"):
+            if mtype == "ping":
+                self.input_state.last_activity_ts = time.monotonic()
+            self._video_tick(ws, data.get("playing"))
+            private = bool(self.privacy and self.privacy.active and self._tablet(ws.peer_ip))
+            if mtype == "ping":
+                await ws.send_json({"t": "pong", "ts": data.get("ts", 0), "private": private})
             return
 
         if mtype == "ra":
             released = self._release(str(data.get("r", "client_request")))
             await ws.send_json({"t": "released", **released})
+            return
+
+        if self.privacy and self._tablet(ws.peer_ip) and (self.privacy.interrupted
+                or (self._private_video is ws and not self.privacy.active)):
+            if self.input_state.has_active_inputs:
+                self._release("privacy_pending")
             return
 
         if mtype == "focus_game":
@@ -600,6 +659,8 @@ async def run_server_forever(args: argparse.Namespace) -> None:
     print(f"  下一次配对请查看 {app.auth.code_file}，每次成功后自动更换。")
     if app.device:
         print("  已启用 Tailscale 设备免码，仅允许已核实的直连。其他设备需要配对码。")
+    if app.privacy:
+        print("  自动隐私屏已启用，断线保留 30 秒。本机 Ctrl + Alt + Shift + F11 恢复显示。")
     print("  在平板浏览器打开以下地址")
     for ip in app.ips:
         tag = " (Tailscale)" if ip.startswith("100.") else " (局域网)"

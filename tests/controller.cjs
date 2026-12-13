@@ -134,6 +134,34 @@ async function main() {
     await page.evaluate(()=>channel.onclose({code:4004}));
     assert.equal(await page.locator("#deviceCard").isVisible(),true);
     assert.equal(await page.locator("#pairKeypad").isVisible(),false);
+    routeState = {authenticated:true, deviceRoute:"direct"};
+    await page.reload();
+    await page.waitForSelector("[data-control=onFoot_move]", {timeout:3000});
+    await page.evaluate(() => {
+      channel.onmessage({data:JSON.stringify({t:"hello",privacyEnabled:true,focus:{focused:true,guard:true}})});
+      window.RTCPeerConnection = class {
+        constructor() { this.connectionState = "connected"; window.testRTC=this; }
+        addTransceiver() {}
+        createOffer() { return new Promise(()=>{}); }
+        getStats() { return new Map(); }
+        close() {}
+      };
+    });
+    assert.match(await page.locator("#btnLogout").textContent(), /结束游玩/);
+    await page.locator("#btnToggleVideo").tap();
+    assert.equal(await page.evaluate(()=>messages.some(m=>m.t==="video_live")),false);
+    await page.evaluate(() => {
+      const canvas=document.createElement("canvas");
+      const stream=canvas.captureStream(5);
+      testRTC.ontrack({receiver:{},streams:[stream]});
+      canvas.getContext("2d").fillRect(0,0,24,24);
+    });
+    await page.waitForFunction(()=>messages.some(m=>m.t==="video_live"&&m.playing),null,{timeout:4000});
+    await page.evaluate(()=>channel.onmessage({data:JSON.stringify({t:"pong",private:true,ts:performance.now()})}));
+    assert.match(await page.locator("#connText").innerText(), /隐私屏/);
+    await page.evaluate(()=>channel.onclose({code:4005,reason:"hotkey"}));
+    await page.getByText("电脑已恢复显示").waitFor({timeout:2000});
+    console.log("PASS privacy playback signal, end-session menu and desktop emergency stop");
     routeState = {authenticated:false};
     await page.reload();
     await page.locator("#pairKeypad").waitFor({timeout:3000});
